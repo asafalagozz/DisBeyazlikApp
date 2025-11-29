@@ -1,0 +1,125 @@
+<?xml version="1.0" encoding="utf-8"?>
+<androidx.constraintlayout.widget.ConstraintLayout
+    xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    tools:context=".MainActivity">
+
+    <androidx.camera.view.PreviewView
+        android:id="@+id/viewFinder"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent" />
+
+    <View
+        android:id="@+id/rehber_dis"
+        android:layout_width="250dp"
+        android:layout_height="150dp"
+        android:background="@drawable/cerceve_beyaz"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintVertical_bias="0.4" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Ağzınızı Buraya Getirin"
+        android:textColor="#FFFFFF"
+        android:shadowColor="#000000"
+        android:shadowRadius="5"
+        app:layout_constraintBottom_toTopOf="@id/rehber_dis"
+        app:layout_constraintStart_toStartOf="@id/rehber_dis"
+        app:layout_constraintEnd_toEndOf="@id/rehber_dis"
+        android:layout_marginBottom="8dp"/>
+
+    <View
+        android:id="@+id/rehber_kagit"
+        android:layout_width="80dp"
+        android:layout_height="80dp"
+        android:background="@drawable/cerceve_beyaz"
+        app:layout_constraintTop_toBottomOf="@id/rehber_dis"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        android:layout_marginTop="20dp" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="Beyaz Kağıt"
+        android:textColor="#FFFFFF"
+        android:textSize="12sp"
+        android:shadowColor="#000000"
+        android:shadowRadius="5"
+        app:layout_constraintBottom_toTopOf="@id/rehber_kagit"
+        app:layout_constraintStart_toStartOf="@id/rehber_kagit"
+        app:layout_constraintEnd_toEndOf="@id/rehber_kagit"
+        android:layout_marginBottom="4dp"/>
+    <Button
+        android:id="@+id/btn_curuk_analiz"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="ÇÜRÜK RİSK ANALİZİ"
+        android:backgroundTint="#FF5722"
+        app:layout_constraintBottom_toTopOf="@id/btn_foto_cek"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        android:layout_marginBottom="10dp" />
+
+    <Button
+        android:id="@+id/btn_foto_cek"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="FOTOĞRAF ÇEK"
+        android:padding="20dp"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        android:layout_marginBottom="40dp" />
+    <ImageView
+        android:id="@+id/img_sonuc"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="#99000000"
+        android:scaleType="fitXY"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintTop_toTopOf="parent"
+        tools:visibility="visible" />
+
+    <com.asafalagoz.disbeyazlik.HareketliKutuView
+        android:id="@+id/referans_kutu"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone"
+        android:elevation="10dp" />
+
+    <Button
+        android:id="@+id/btn_onayla"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:text="SEÇİMİ ONAYLA"
+        android:backgroundTint="#00AA00"
+        android:visibility="gone"
+        app:layout_constraintBottom_toBottomOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        app:layout_constraintStart_toStartOf="parent"
+        android:layout_marginBottom="40dp" />
+    <ImageButton
+        android:id="@+id/btn_kamera_cevir"
+        android:layout_width="50dp"
+        android:layout_height="50dp"
+        android:background="#00000000"
+        android:src="@android:drawable/ic_menu_rotate"
+        android:scaleType="fitCenter"
+        android:contentDescription="Kamerayı Çevir"
+        app:tint="#FFFFFF"
+        app:layout_constraintTop_toTopOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        android:layout_marginTop="20dp"
+        android:layout_marginEnd="20dp" />
+</androidx.constraintlayout.widget.ConstraintLayout>
