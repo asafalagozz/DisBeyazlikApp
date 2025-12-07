@@ -63,4 +63,7 @@ dependencies {
     implementation("org.tensorflow:tensorflow-lite-support:0.4.4")
     implementation("org.tensorflow:tensorflow-lite-metadata:0.4.4")
     implementation("org.tensorflow:tensorflow-lite-gpu:2.14.0")
+
+    implementation("com.airbnb.android:lottie:6.1.0")
+    implementation("com.google.android.material:material:1.9.0")
 }

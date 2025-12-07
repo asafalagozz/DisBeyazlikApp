@@ -2,4 +2,13 @@
 <resources>
     <color name="black">#FF000000</color>
     <color name="white">#FFFFFFFF</color>
+
+    <color name="purple_200">#0077B6</color> <color name="purple_500">#0077B6</color>
+    <color name="purple_700">#023E8A</color>
+    <color name="teal_200">#48CAE4</color>
+    <color name="teal_700">#0096C7</color>
+
+    <color name="medical_blue">#0077B6</color>
+    <color name="text_dark">#023E8A</color>
+    <color name="text_grey">#6C757D</color>
 </resources>

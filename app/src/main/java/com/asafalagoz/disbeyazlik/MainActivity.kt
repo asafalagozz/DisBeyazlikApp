@@ -1,13 +1,25 @@
 package com.asafalagoz.disbeyazlik
 
 import android.Manifest
+import android.app.Dialog
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Matrix
+import android.graphics.Paint
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.ProgressBar
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
@@ -19,6 +31,7 @@ import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.core.content.ContextCompat
 import com.asafalagoz.disbeyazlik.databinding.ActivityMainBinding
+import com.google.android.material.bottomsheet.BottomSheetDialog
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
@@ -31,6 +44,9 @@ class MainActivity : AppCompatActivity() {
     // Yardımcı Sınıflar
     private lateinit var segmentasyonHelper: DisSegmentasyonHelper
     private lateinit var curukHelper: CurukTespitHelper
+
+    // Yükleme Diyalogu
+    private var loadingDialog: Dialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -54,11 +70,10 @@ class MainActivity : AppCompatActivity() {
 
         viewBinding.imgSonuc.setOnClickListener { resetToCamera() }
 
-        // --- ONAYLA BUTONU (KRİTİK ANALİZ BURADA) ---
+        // --- ONAYLA BUTONU ---
         viewBinding.btnOnayla.setOnClickListener {
             val cekilenBitmap = (viewBinding.imgSonuc.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
             if (cekilenBitmap != null) {
-                // Koordinat Dönüşümleri
                 val kutuRect = viewBinding.referansKutu.getKutuKoordinatlari()
                 val oranX = cekilenBitmap.width.toFloat() / viewBinding.imgSonuc.width.toFloat()
                 val oranY = cekilenBitmap.height.toFloat() / viewBinding.imgSonuc.height.toFloat()
@@ -68,7 +83,6 @@ class MainActivity : AppCompatActivity() {
                 val gercekW = (kutuRect.width() * oranX).toInt().coerceIn(1, cekilenBitmap.width - gercekX)
                 val gercekH = (kutuRect.height() * oranY).toInt().coerceIn(1, cekilenBitmap.height - gercekY)
 
-                // BÜYÜK ANALİZİ BAŞLAT
                 beyazlikAnaliziYap(cekilenBitmap, gercekX, gercekY, gercekW, gercekH)
             }
         }
@@ -78,16 +92,9 @@ class MainActivity : AppCompatActivity() {
     // --- MERKEZİ ANALİZ FONKSİYONU ---
     private fun beyazlikAnaliziYap(bitmap: Bitmap, x: Int, y: Int, w: Int, h: Int) {
 
-        // -----------------------------------------------------------
-        // AŞAMA 1: REFERANS ANALİZİ (ORİJİNAL RESİM ÜZERİNDEN)
-        // -----------------------------------------------------------
-        var refL_toplam = 0.0
-        var refL_KareToplam = 0.0
-        var refA_toplam = 0.0
-        var refB_toplam = 0.0
-        var refPikselSayisi = 0
-
-        // Renk Düzeltme Katsayıları için RGB
+        // --- 1. REFERANS ANALİZİ ---
+        var refL_toplam = 0.0; var refL_KareToplam = 0.0
+        var refA_toplam = 0.0; var refB_toplam = 0.0; var refPikselSayisi = 0
         var sumR = 0L; var sumG = 0L; var sumB = 0L
 
         val pixels = IntArray(w * h)
@@ -96,15 +103,9 @@ class MainActivity : AppCompatActivity() {
 
         for (color in pixels) {
             sumR += (color shr 16 and 0xFF); sumG += (color shr 8 and 0xFF); sumB += (color and 0xFF)
-
-            // Bilimsel LAB Dönüşümü
             androidx.core.graphics.ColorUtils.colorToLAB(color, lab)
-
-            val L = lab[0]
-            refL_toplam += L
-            refL_KareToplam += (L * L) // Standart sapma için kare toplamı
-            refA_toplam += lab[1]
-            refB_toplam += lab[2]
+            refL_toplam += lab[0]; refL_KareToplam += (lab[0] * lab[0])
+            refA_toplam += lab[1]; refB_toplam += lab[2]
             refPikselSayisi++
         }
 
@@ -113,108 +114,108 @@ class MainActivity : AppCompatActivity() {
         val kagitAvgA = refA_toplam / refCount
         val kagitAvgB = refB_toplam / refCount
 
-        // -----------------------------------------------------------
-        // AŞAMA 2: GÜVENLİK DUVARI (REFERANS KONTROLLERİ)
-        // -----------------------------------------------------------
+        // 🛡️ GÜVENLİK DUVARLARI 🛡️
+        if (kagitAvgL < 55.0) { hataGoster("Referans Alanı Çok KARANLIK.\nLütfen aydınlık bir BEYAZ KAĞIT seçin."); return }
 
-        // GÜVENLİK 1: Karanlık / Siyah / Gri Referans Tespiti
-        // L değeri 0-100 arasındadır. 40 altı çok karanlıktır.
-        if (kagitAvgL < 40.0) {
-            hataGoster("Seçilen alan çok KARANLIK.\n\nLütfen ışık alan BEYAZ bir nesne seçin.")
-            return // DİĞER AŞAMALARA GEÇMEZ!
-        }
-
-        // GÜVENLİK 2: Renkli Referans (Ten, Turuncu, Mavi vb.) Tespiti
-        // Renk doygunluğu (Vektör uzunluğu) hesaplanır. Beyazda 0'a yakındır.
         val doygunluk = Math.sqrt((kagitAvgA * kagitAvgA) + (kagitAvgB * kagitAvgB))
-        if (doygunluk > 30.0) {
-            hataGoster("Seçilen alan RENKLİ görünüyor.\n(Ten rengi veya kıyafet seçmeyin.)\n\nLütfen saf BEYAZ bir kağıt kullanın.")
-            return // DİĞER AŞAMALARA GEÇMEZ!
-        }
+        if (doygunluk > 18.0) { hataGoster("Referans RENKLİ görünüyor.\nLütfen saf BEYAZ bir kağıt kullanın."); return }
 
-        // GÜVENLİK 3: Homojen Olmayan (Karışık) Bölge Tespiti
-        // Standart Sapma hesaplanır. Gözlük+Duvar karışımı sapmayı fırlatır.
         val varyans = (refL_KareToplam / refCount) - (kagitAvgL * kagitAvgL)
-        val varyansSafe = if (varyans < 0) 0.0 else varyans
-        val standartSapma = Math.sqrt(varyansSafe)
+        val standartSapma = Math.sqrt(if (varyans < 0) 0.0 else varyans)
+        if (standartSapma > 13.0) { hataGoster("Referans KARIŞIK (Homojen Değil).\nSadece temiz beyaz kağıdı çerçeveleyin."); return }
 
-        if (standartSapma > 20.0) {
-            hataGoster("Seçilen alan HOMOJEN DEĞİL (Karışık).\n\nKutunun içinde gözlük, parmak veya desen olmamalı.\nLütfen SADECE kağıdı seçin.")
-            return // DİĞER AŞAMALARA GEÇMEZ!
-        }
+        if (kagitAvgL > 98.0) { hataGoster("Işık ÇOK PARLAK (Patlamış).\nLütfen ışığı biraz azaltın."); return }
 
-        Toast.makeText(this, "Referans Doğrulandı. Dişler Aranıyor...", Toast.LENGTH_SHORT).show()
-
-        // -----------------------------------------------------------
-        // AŞAMA 3: GÖRSEL DÜZELTME (SADECE AI GÖRSÜN DİYE)
-        // -----------------------------------------------------------
+        // --- GÖRSEL DÜZELTME ---
         val avgR = (sumR / refCount).toFloat(); val avgG = (sumG / refCount).toFloat(); val avgB = (sumB / refCount).toFloat()
         val gainR = 255.0f / avgR.coerceAtLeast(1f); val gainG = 255.0f / avgG.coerceAtLeast(1f); val gainB = 255.0f / avgB.coerceAtLeast(1f)
 
         val duzeltilmisBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
         val tumPixels = IntArray(duzeltilmisBitmap.width * duzeltilmisBitmap.height)
         duzeltilmisBitmap.getPixels(tumPixels, 0, duzeltilmisBitmap.width, 0, 0, duzeltilmisBitmap.width, duzeltilmisBitmap.height)
-
         for (i in tumPixels.indices) {
             val p = tumPixels[i]
             val r = ((p shr 16 and 0xFF) * gainR).toInt().coerceIn(0, 255)
             val g = ((p shr 8 and 0xFF) * gainG).toInt().coerceIn(0, 255)
             val b = ((p and 0xFF) * gainB).toInt().coerceIn(0, 255)
-            tumPixels[i] = android.graphics.Color.rgb(r, g, b)
+            tumPixels[i] = Color.rgb(r, g, b)
         }
         duzeltilmisBitmap.setPixels(tumPixels, 0, duzeltilmisBitmap.width, 0, 0, duzeltilmisBitmap.width, duzeltilmisBitmap.height)
 
-        // -----------------------------------------------------------
-        // AŞAMA 4: YAPAY ZEKA VE DİŞ KONTROLÜ
-        // -----------------------------------------------------------
-        // Yapay zekaya AYDINLIK (Düzeltilmiş) resmi veriyoruz ki görsün.
+        // --- YAPAY ZEKA ---
         val maskeBitmap = segmentasyonHelper.analiziBaslat(duzeltilmisBitmap)
 
         if (maskeBitmap != null) {
 
-            // DİŞ PİKSEL SAYIMI (Maske Doluluk Oranı)
+            // Diş Kontrolü
             var disPikselSayisi = 0
             val mPixels = IntArray(maskeBitmap.width * maskeBitmap.height)
             maskeBitmap.getPixels(mPixels, 0, maskeBitmap.width, 0, 0, maskeBitmap.width, maskeBitmap.height)
+            for (p in mPixels) if (p != Color.TRANSPARENT) disPikselSayisi++
 
-            for (p in mPixels) {
-                if (p != android.graphics.Color.TRANSPARENT) {
-                    disPikselSayisi++
-                }
+            if (disPikselSayisi < 50) {
+                hataGoster("DİŞ TESPİT EDİLEMEDİ!\n\nLütfen dişlerinizi gösterin.");
+                return
             }
 
-            // GÜVENLİK 4: Diş Yok / Ağız Kapalı / Yanlış Yeri Tanıma
-            // 500 pikselin altı gürültüdür (Noise).
-            if (disPikselSayisi < 500) {
-                hataGoster("DİŞ TESPİT EDİLEMEDİ!\n\nSebepler:\n1. Ağzınız kapalı olabilir.\n2. Dişlerinizi göstermiyor olabilirsiniz.\n3. Yanlış bir yeri çekmiş olabilirsiniz.")
-                return // DİĞER AŞAMALARA GEÇMEZ!
+            // --- PROFESYONEL AKIŞ ---
+            // 1. Loading Animasyonunu çağır
+            showLoadingAnimation {
+
+                // A. Boyama (Mavi Katman)
+                val boyaliSonuc = boyamaYap(duzeltilmisBitmap, maskeBitmap)
+                viewBinding.imgSonuc.setImageBitmap(boyaliSonuc)
+
+                viewBinding.referansKutu.visibility = View.GONE
+                viewBinding.btnOnayla.visibility = View.GONE
+
+                // B. Skor Hesaplama
+                val anaSkor = skorHesaplaAdil(bitmap, maskeBitmap, kagitAvgL, kagitAvgB)
+                val minSkor = anaSkor
+                val maxSkor = (anaSkor + 3.5).coerceAtMost(99.9)
+                val mesaj = getMotivationMessage(anaSkor)
+
+                // C. Bottom Sheet Gösterimi
+                showResultBottomSheet(anaSkor, minSkor, maxSkor, mesaj)
             }
-
-            // -----------------------------------------------------------
-            // AŞAMA 5: BİLİMSEL SKORLAMA VE SONUÇ
-            // -----------------------------------------------------------
-
-            // Ekrana güzel görünen (düzeltilmiş) resmi bas
-            viewBinding.imgSonuc.setImageBitmap(duzeltilmisBitmap)
-            viewBinding.referansKutu.visibility = View.GONE
-            viewBinding.btnOnayla.visibility = View.GONE
-
-            // DİKKAT: Matematiği ORİJİNAL (bitmap) resim üzerinden yapıyoruz.
-            // Böylece şişirilmiş puan değil, bilimsel gerçek puan çıkar.
-            val skor = skorHesaplaAdil(bitmap, maskeBitmap, kagitAvgL, kagitAvgB)
-
-            val mesaj = getMotivationMessage(skor)
-
-            android.app.AlertDialog.Builder(this)
-                .setTitle("🦷 Analiz Raporu")
-                .setMessage("BEYAZLIK SKORU: %${"%.1f".format(skor)}\n\n$mesaj")
-                .setPositiveButton("HARİKA") { _, _ -> resetToCamera() }
-                .setCancelable(false)
-                .show()
         }
     }
 
-    // --- BİLİMSEL VE ADİL HESAPLAMA (ORANLAR DÜZELTİLDİ) ---
+    // --- SONUÇ KARTINI GÖSTER (BOTTOM SHEET) ---
+    private fun showResultBottomSheet(anaSkor: Double, min: Double, max: Double, mesaj: String) {
+        // BottomSheetDialog import edildiğinden emin ol
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
+
+        // DÜZELTME BURADA: Dosya ismini senin dosyanla aynı yaptık (alt çizgili)
+        val view = layoutInflater.inflate(R.layout.dialog_result_bottom_sheet, null)
+
+        // View elemanlarını bul
+        val txtSkor = view.findViewById<android.widget.TextView>(R.id.txtSkorBuyuk)
+        val txtMsg = view.findViewById<android.widget.TextView>(R.id.txtMesaj)
+        val txtRange = view.findViewById<android.widget.TextView>(R.id.txtAralik)
+        val progressBar = view.findViewById<android.widget.ProgressBar>(R.id.progressSkor)
+        val btnOk = view.findViewById<android.widget.Button>(R.id.btnTamamla)
+
+        // Verileri Yerleştir
+        txtSkor.text = "%${anaSkor.toInt()}"
+        txtMsg.text = mesaj
+        txtRange.text = "Referans Aralığı: %${"%.1f".format(min)} - %${"%.1f".format(max)}"
+
+        // İlerleme çubuğunu ayarla
+        progressBar.progress = anaSkor.toInt()
+
+        // Butona basınca ne olsun?
+        btnOk.setOnClickListener {
+            dialog.dismiss() // Kutuyu kapat
+            resetToCamera()  // Kameraya dön
+        }
+
+        // Göster
+        dialog.setCancelable(false)
+        dialog.setContentView(view)
+        dialog.show()
+    }
+    // --- SKOR HESAPLAMA ---
     private fun skorHesaplaAdil(img: Bitmap, maske: Bitmap, refL: Double, refB: Double): Double {
         var disL = 0.0; var disB = 0.0; var count = 0
         val w = 256; val h = 256
@@ -224,7 +225,7 @@ class MainActivity : AppCompatActivity() {
         val lab = DoubleArray(3)
 
         for (i in pixels.indices) {
-            if (mPixels[i] != android.graphics.Color.TRANSPARENT) {
+            if (mPixels[i] != Color.TRANSPARENT) {
                 androidx.core.graphics.ColorUtils.colorToLAB(pixels[i], lab)
                 disL += lab[0]; disB += lab[2]; count++
             }
@@ -233,35 +234,81 @@ class MainActivity : AppCompatActivity() {
         val avgL = disL / count
         val avgB = disB / count
 
-        // 1. Parlaklık Kriteri (Gölge Toleransı %65)
-        // Dişler kağıdın %65'i kadar parlaksa tam puan alır.
-        val puanL = (avgL / (refL * 0.65)) * 100.0
+        // Dinamik Zorluk Ayarı
+        var hedefOran = 0.65 // Varsayılan
 
-        // 2. Renk Cezası (Sarılık)
-        // Kağıtla diş arasındaki sarılık farkı x 3.0 ceza puanı.
-        val sarilikFarki = (avgB - refB).coerceAtLeast(0.0)
-        val cezaRenk = sarilikFarki * 3.0
+        if (refL < 60.0) {
+            hedefOran = 0.95 // Çok Zor
+        } else if (refL < 80.0) {
+            hedefOran = 0.80 // Zor
+        }
 
-        // 3. Ham Skor
+        val puanL = (avgL / (refL * hedefOran)) * 100.0
+        val cezaRenk = (avgB - refB).coerceAtLeast(0.0) * 4.0
+
         var rawSkor = puanL.coerceAtMost(100.0) - cezaRenk
+        var finalSkor = rawSkor + 10.0
 
-        // 4. Algısal Düzeltme (+15 Puan)
-        // İnsan gözü logaritmik görür, kamera lineer. Bu farkı kapatmak için taban puan.
-        var finalSkor = rawSkor + 15.0
+        if (refL > 95.0) {
+            finalSkor -= (refL - 95.0) * 2.0
+        }
 
-        return finalSkor.coerceIn(10.0, 99.0)
+        return finalSkor.coerceIn(10.0, 98.5)
     }
 
     private fun getMotivationMessage(score: Double): String {
         return when {
             score < 50 -> "Doğal tonlarda.\nBeyazlatma ürünleri ile hızlı fark yaratabilirsiniz."
             score < 70 -> "Gayet sağlıklı ve doğal!\nBiraz bakımla daha da parlayabilir."
-            score < 85 -> "Harika bir beyazlık!\nBu ışıltıyı korumak için kahve/çay tüketimine dikkat edin."
+            score < 85 -> "Harika bir beyazlık!\nBu ışıltıyı koruyun."
             else -> "MÜKEMMEL! 🌟\nHollywood gülüşü standartlarında!"
         }
     }
 
-    // --- YARDIMCI FONKSİYONLAR ---
+    // --- 2. YÜKLEME ANİMASYONU ---
+    private fun showLoadingAnimation(onComplete: () -> Unit) {
+        loadingDialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
+        loadingDialog?.setContentView(R.layout.dialog_loading)
+        loadingDialog?.setCancelable(false)
+        loadingDialog?.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        loadingDialog?.show()
+
+        val txtStatus = loadingDialog?.findViewById<TextView>(R.id.txtLoadingStatus)
+        val handler = Handler(Looper.getMainLooper())
+
+        txtStatus?.text = "Referans ve Işık Taranıyor..."
+
+        handler.postDelayed({
+            txtStatus?.text = "Diş Dokusu Tespit Ediliyor..."
+        }, 1000)
+
+        handler.postDelayed({
+            txtStatus?.text = "Renk Kalibrasyonu Yapılıyor..."
+        }, 2000)
+
+        handler.postDelayed({
+            loadingDialog?.dismiss()
+            onComplete()
+        }, 3000)
+    }
+
+    // --- 3. BOYAMA ---
+    private fun boyamaYap(orijinal: Bitmap, maske: Bitmap): Bitmap {
+        val w = orijinal.width
+        val h = orijinal.height
+        val sonucBitmap = orijinal.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(sonucBitmap)
+        val buyutulmusMaske = Bitmap.createScaledBitmap(maske, w, h, true)
+        val maskePaint = Paint()
+        maskePaint.colorFilter = PorterDuffColorFilter(
+            Color.CYAN,
+            PorterDuff.Mode.SRC_IN
+        )
+        maskePaint.alpha = 80
+        canvas.drawBitmap(buyutulmusMaske, 0f, 0f, maskePaint)
+        return sonucBitmap
+    }
+
     private fun hataGoster(mesaj: String) {
         android.app.AlertDialog.Builder(this)
             .setTitle("Hatalı İşlem")
