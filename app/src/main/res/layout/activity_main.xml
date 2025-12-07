@@ -12,16 +12,18 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 
-    <View
+    <ImageView
         android:id="@+id/rehber_dis"
-        android:layout_width="250dp"
-        android:layout_height="150dp"
-        android:background="@drawable/cerceve_beyaz"
+        android:layout_width="300dp"
+        android:layout_height="180dp"
+        android:src="@drawable/rehber_agiz_vektor"
+        android:scaleType="fitCenter"
+        android:alpha="0.8"
         app:layout_constraintBottom_toBottomOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintTop_toTopOf="parent"
-        app:layout_constraintVertical_bias="0.4" />
+        app:layout_constraintVertical_bias="0.35" />
 
     <TextView
         android:layout_width="wrap_content"
@@ -35,28 +37,38 @@
         app:layout_constraintEnd_toEndOf="@id/rehber_dis"
         android:layout_marginBottom="8dp"/>
 
-    <View
-        android:id="@+id/rehber_kagit"
-        android:layout_width="80dp"
-        android:layout_height="80dp"
-        android:background="@drawable/cerceve_beyaz"
-        app:layout_constraintTop_toBottomOf="@id/rehber_dis"
-        app:layout_constraintStart_toStartOf="parent"
-        app:layout_constraintEnd_toEndOf="parent"
-        android:layout_marginTop="20dp" />
 
-    <TextView
+    <LinearLayout
+        android:id="@+id/panel_isik_uyari"
         android:layout_width="wrap_content"
         android:layout_height="wrap_content"
-        android:text="Beyaz Kağıt"
-        android:textColor="#FFFFFF"
-        android:textSize="12sp"
-        android:shadowColor="#000000"
-        android:shadowRadius="5"
-        app:layout_constraintBottom_toTopOf="@id/rehber_kagit"
-        app:layout_constraintStart_toStartOf="@id/rehber_kagit"
-        app:layout_constraintEnd_toEndOf="@id/rehber_kagit"
-        android:layout_marginBottom="4dp"/>
+        android:orientation="horizontal"
+        android:background="@drawable/cerceve_beyaz"
+        android:backgroundTint="#88000000"
+        android:padding="8dp"
+        android:gravity="center_vertical"
+        app:layout_constraintBottom_toTopOf="@id/btn_curuk_analiz"
+        app:layout_constraintStart_toStartOf="parent"
+        app:layout_constraintEnd_toEndOf="parent"
+        android:layout_marginBottom="10dp">
+
+        <View
+            android:id="@+id/view_isik_durum"
+            android:layout_width="15dp"
+            android:layout_height="15dp"
+            android:background="@drawable/daire_sekli"
+            android:backgroundTint="#FF0000" />
+
+        <TextView
+            android:id="@+id/txt_isik_mesaj"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:text="Işık Analiz Ediliyor..."
+            android:textColor="#FFFFFF"
+            android:textSize="14sp"
+            android:textStyle="bold"
+            android:layout_marginStart="10dp"/>
+    </LinearLayout>
     <Button
         android:id="@+id/btn_curuk_analiz"
         android:layout_width="wrap_content"
@@ -66,7 +78,7 @@
         app:layout_constraintBottom_toTopOf="@id/btn_foto_cek"
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
-        android:layout_marginBottom="10dp" />
+        android:layout_marginBottom="15dp" />
 
     <Button
         android:id="@+id/btn_foto_cek"
@@ -78,6 +90,7 @@
         app:layout_constraintStart_toStartOf="parent"
         app:layout_constraintEnd_toEndOf="parent"
         android:layout_marginBottom="40dp" />
+
     <ImageView
         android:id="@+id/img_sonuc"
         android:layout_width="match_parent"
@@ -109,6 +122,7 @@
         app:layout_constraintEnd_toEndOf="parent"
         app:layout_constraintStart_toStartOf="parent"
         android:layout_marginBottom="40dp" />
+
     <ImageButton
         android:id="@+id/btn_kamera_cevir"
         android:layout_width="50dp"
@@ -122,4 +136,5 @@
         app:layout_constraintEnd_toEndOf="parent"
         android:layout_marginTop="20dp"
         android:layout_marginEnd="20dp" />
+
 </androidx.constraintlayout.widget.ConstraintLayout>
