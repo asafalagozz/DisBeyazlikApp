@@ -41,6 +41,7 @@ class MainActivity : AppCompatActivity(),IsikSeviyesiListener {
     private lateinit var viewBinding: ActivityMainBinding
     private var imageCapture: ImageCapture? = null
     private lateinit var cameraExecutor: ExecutorService
+    private var kameraYonu = CameraSelector.DEFAULT_FRONT_CAMERA
 
     // Yardımcı Sınıflar
     private lateinit var segmentasyonHelper: DisSegmentasyonHelper
@@ -67,6 +68,21 @@ class MainActivity : AppCompatActivity(),IsikSeviyesiListener {
         viewBinding.btnCurukAnaliz.setOnClickListener {
             Toast.makeText(this, "Çürük taraması yapılıyor...", Toast.LENGTH_SHORT).show()
             takePhotoForCaries()
+        }
+        // --- KAMERA ÇEVİRME BUTONU ---
+        viewBinding.btnKameraCevir.setOnClickListener {
+            // Yönü değiştir (Önse Arkaya, Arkaysa Öne)
+            kameraYonu = if (kameraYonu == CameraSelector.DEFAULT_FRONT_CAMERA) {
+                CameraSelector.DEFAULT_BACK_CAMERA
+            } else {
+                CameraSelector.DEFAULT_FRONT_CAMERA
+            }
+
+            // Kamerayı yeni yönle yeniden başlat
+            startCamera()
+
+            // Kullanıcıya küçük bir titreşim/animasyon etkisi verelim (Opsiyonel)
+            viewBinding.btnKameraCevir.animate().rotationBy(180f).setDuration(300).start()
         }
 
         viewBinding.imgSonuc.setOnClickListener { resetToCamera() }
@@ -429,7 +445,7 @@ class MainActivity : AppCompatActivity(),IsikSeviyesiListener {
                     it.setAnalyzer(cameraExecutor, IsikAnalizHelper(this))
                 }
 
-            val cameraSelector = CameraSelector.DEFAULT_FRONT_CAMERA
+            val cameraSelector = kameraYonu
 
             try {
                 cameraProvider.unbindAll()
@@ -471,15 +487,24 @@ class MainActivity : AppCompatActivity(),IsikSeviyesiListener {
                 val bitmap = imageProxyToBitmap(image)
                 image.close()
                 if (bitmap != null) {
+                    // Arayüzü temizle
                     viewBinding.viewFinder.visibility = View.GONE
                     viewBinding.imgSonuc.setImageBitmap(bitmap)
                     viewBinding.imgSonuc.visibility = View.VISIBLE
-                    viewBinding.btnFotoCek.visibility = View.GONE
-                    viewBinding.btnCurukAnaliz.visibility = View.GONE
 
-                    val riskPuani = curukHelper.curukAnaliziYap(bitmap)
-                    val mesaj = if (riskPuani > 0.5) "⚠️ DİKKAT!\nModel Puanı: $riskPuani\nÇürük riski tespit edildi." else "✅ TEMİZ\nModel Puanı: $riskPuani"
-                    android.app.AlertDialog.Builder(this@MainActivity).setTitle("Klinik Analiz").setMessage(mesaj).setPositiveButton("Tamam") { _, _ -> resetToCamera() }.show()
+                    // --- BURASI DEĞİŞTİ ---
+                    // 1. Analizi Yap
+                    val sonucMesaji = curukHelper.analiziBaslat(bitmap)
+
+                    // 2. Sonucu Göster
+                    android.app.AlertDialog.Builder(this@MainActivity)
+                        .setTitle("🔍 Doku Sağlığı Analizi")
+                        .setMessage(sonucMesaji)
+                        .setPositiveButton("Tamam") { _, _ ->
+                            resetToCamera() // Kapatınca kameraya dön
+                        }
+                        .setCancelable(false)
+                        .show()
                 }
             }
         })
