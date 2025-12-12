@@ -301,39 +301,65 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         dialog.show()
     }
 
+    // --- SKOR HESAPLAMA (GÜNCELLENDİ: DAHA GERÇEKÇİ VE SIKI KALİBRASYON) ---
     private fun skorHesaplaAdil(img: Bitmap, maske: Bitmap, refL: Double, refB: Double): Double {
         var disL = 0.0; var disB = 0.0; var count = 0
+
+        // Model boyutu 224 olduğu için hesaplamayı da bu boyutta yapıyoruz
         val w = 224; val h = 224
+
+        // Ölçekleme
         val scaledImg = Bitmap.createScaledBitmap(img, w, h, true)
         val scaledMask = Bitmap.createScaledBitmap(maske, w, h, true)
+
         val pixels = IntArray(w * h); val mPixels = IntArray(w * h)
         scaledImg.getPixels(pixels, 0, w, 0, 0, w, h)
         scaledMask.getPixels(mPixels, 0, w, 0, 0, w, h)
+
         val lab = DoubleArray(3)
 
         for (i in pixels.indices) {
-            if (mPixels[i] != Color.TRANSPARENT) {
+            // Maskede beyaz olan yerleri (dişleri) al
+            if (mPixels[i] != android.graphics.Color.TRANSPARENT) {
                 androidx.core.graphics.ColorUtils.colorToLAB(pixels[i], lab)
-                disL += lab[0]; disB += lab[2]; count++
+                disL += lab[0] // L: Parlaklık (0-100)
+                disB += lab[2] // b: Sarı-Mavi Dengesi (Pozitif=Sarı)
+                count++
             }
         }
-        if (count == 0) return 0.0
-        val avgL = disL / count; val avgB = disB / count
-        val parlaklikOrani = avgL / refL.coerceAtLeast(1.0)
-        val hamPuan = parlaklikOrani * 165.0
-        val sarilikCezasi = avgB * 1.5
-        var finalSkor = hamPuan - sarilikCezasi
-        if (refL > 98.0) finalSkor -= (refL - 98.0) * 3.0
-        return finalSkor.coerceIn(5.0, 99.5)
-    }
 
-    private fun getMotivationMessage(score: Double): String {
-        return when {
-            score < 50.0 -> "Doğal tonlarda. Beyazlatma düşünebilirsiniz."
-            score < 70.0 -> "Gayet sağlıklı ve doğal!"
-            score < 85.0 -> "Gerçekten harika bir beyazlık!"
-            else -> "MÜKEMMEL! Hollywood gülüşü standartlarında!"
+        if (count == 0) return 0.0
+
+        // ORTALAMALAR
+        val avgL = disL / count
+        val avgB = disB / count
+
+        // --- BİLİMSEL FORMÜL BAŞLANGICI (KALİBRE EDİLDİ) ---
+
+        // 1. PARLAKLIK SKORU (LUMINANCE SCORE)
+        // DEĞİŞİKLİK: Katsayı 165.0'dan 145.0'a çekildi.
+        // Neden? Diş minesinin "Specular Reflection" (Aynasal Yansıma) payını düştük.
+        // Artık yüksek puan almak için dişin, referans kağıda göre daha parlak olması gerekiyor.
+        val parlaklikOrani = avgL / refL.coerceAtLeast(1.0)
+        val hamPuan = parlaklikOrani * 145.0 // (Eski değer: 165.0 idi)
+
+        // 2. SARILIK CEZASI (YELLOWNESS PENALTY)
+        // DEĞİŞİKLİK: Ceza katsayısı 1.5'ten 2.2'ye çıkarıldı.
+        // Neden? İnsan gözü sarı tonuna (Chroma) karşı çok hassastır.
+        // Sarı tonlu dişler artık daha fazla puan kaybedecek.
+        val sarilikCezasi = avgB * 2.2 // (Eski değer: 1.5 idi)
+
+        // 3. FİNAL HESAPLAMA
+        var finalSkor = hamPuan - sarilikCezasi
+
+        // Işık Patlaması (Glare) Freni
+        // Referans çok parlaksa (flaş patlaması), skoru normalize et.
+        if (refL > 98.0) {
+            finalSkor -= (refL - 98.0) * 3.0
         }
+
+        // Skor Aralığı: 5.0 ile 98.5 arasında tut (Asla 100 verme, doğada imkansızdır)
+        return finalSkor.coerceIn(5.0, 98.5)
     }
 
     private fun showLoadingAnimation(onComplete: () -> Unit) {
@@ -507,6 +533,15 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
                     isikMesajTxt.text = "Işık Mükemmel ☀️"
                 }
             }
+        }
+    }
+    // --- MOTİVASYON MESAJI FONKSİYONU ---
+    private fun getMotivationMessage(score: Double): String {
+        return when {
+            score < 50.0 -> "Doğal tonlarda.\nBeyazlatma ürünleri veya diş beyazlatma işlemini düşünebilirsiniz."
+            score < 70.0 -> "Gayet sağlıklı ve doğal!\nBiraz bakımla daha da parlayabilir."
+            score < 85.0 -> "Gerçekten harika bir beyazlık! \nBu ışıltıyı koruyun."
+            else -> "MÜKEMMEL! 🌟\nHollywood gülüşü standartlarında!"
         }
     }
 }
