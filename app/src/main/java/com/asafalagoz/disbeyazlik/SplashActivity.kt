@@ -16,9 +16,10 @@ class SplashActivity : AppCompatActivity() {
 
         // 2.5 Saniye (2500ms) bekle ve geçiş yap
         Handler(Looper.getMainLooper()).postDelayed({
-            val intent = Intent(this, MainActivity::class.java)
+            // MainActivity yerine MenuActivity'ye gidiyoruz
+            val intent = Intent(this, MenuActivity::class.java)
             startActivity(intent)
-            finish() // Splash ekranını öldür (Geri dönülemezesin)
+            finish()
         }, 2500)
     }
 }
