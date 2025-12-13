@@ -2,113 +2,133 @@ package com.asafalagoz.disbeyazlik
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.RectF
 import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
-import org.tensorflow.lite.support.common.FileUtil
+import org.tensorflow.lite.support.common.ops.CastOp
 import org.tensorflow.lite.support.common.ops.NormalizeOp
 import org.tensorflow.lite.support.image.ImageProcessor
 import org.tensorflow.lite.support.image.TensorImage
 import org.tensorflow.lite.support.image.ops.ResizeOp
-import java.nio.ByteBuffer
+import org.tensorflow.lite.support.tensorbuffer.TensorBuffer
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 
-class CurukTespitHelper(private val context: Context) {
+class CurukTespitHelper(private val context: Context, private val listener: DetectorListener) {
 
     private var interpreter: Interpreter? = null
-    // Dosya isimleri Colab'dan indirdiklerinle AYNI olmalı
-    private val modelName = "hastalik_modeli.tflite"
-    private val labelFileName = "labels.txt"
+    private val modelName = "DIS_MODELI_FINAL.tflite" // Model isminin doğru olduğundan emin ol
+    private val inputSize = 640 // YOLOv8 standart boyutu
+    private val confidenceThreshold = 0.40f // %40'ın altındakileri görmezden gel
 
-    // Etiket listesi (Dosyadan okunacak)
-    private var labels: List<String> = emptyList()
+    interface DetectorListener {
+        fun onEmptyDetect()
+        fun onDetect(results: List<DetectionResult>, inferenceTime: Long)
+        fun onError(error: String)
+    }
 
     init {
-        loadLabels()
-        setupModel()
+        setupInterpreter()
     }
 
-    // 1. Etiketleri 'assets/labels.txt' dosyasından oku
-    private fun loadLabels() {
+    private fun setupInterpreter() {
         try {
-            labels = context.assets.open(labelFileName).bufferedReader().readLines()
-        } catch (e: Exception) {
-            e.printStackTrace()
-            // Eğer dosya okunamazsa varsayılan listeyi kullan (Güvenlik önlemi)
-            labels = listOf("Calculus", "Caries", "Gingivitis", "Ulcers")
-        }
-    }
-
-    // 2. Modeli Yükle
-    private fun setupModel() {
-        try {
-            val tfliteModel = FileUtil.loadMappedFile(context, modelName)
+            val file = File(context.filesDir, modelName)
+            if (!file.exists()) {
+                context.assets.open(modelName).use { inputStream ->
+                    FileOutputStream(file).use { outputStream ->
+                        val buffer = ByteArray(4 * 1024)
+                        var read: Int
+                        while (inputStream.read(buffer).also { read = it } != -1) {
+                            outputStream.write(buffer, 0, read)
+                        }
+                        outputStream.flush()
+                    }
+                }
+            }
             val options = Interpreter.Options()
-            interpreter = Interpreter(tfliteModel, options)
-        } catch (e: Exception) {
+            options.setNumThreads(4)
+            interpreter = Interpreter(file, options)
+        } catch (e: IOException) {
+            listener.onError("Model yüklenemedi: ${e.message}")
             e.printStackTrace()
         }
     }
 
-    // 3. Analizi Başlat
-    fun analiziBaslat(bitmap: Bitmap): String {
-        if (interpreter == null) return "Model Yüklenemedi! Lütfen uygulamayı yeniden başlatın."
-
-        // A. Görsel İşleme (Preprocessing)
-        // Colab'da 224x224 yaptık ve 1/255 ile normalize ettik.
-        // Burada da aynısını yapıyoruz:
-        val imageProcessor = ImageProcessor.Builder()
-            .add(ResizeOp(224, 224, ResizeOp.ResizeMethod.BILINEAR))
-            // NormalizeOp SATIRINI SİLDİK.
-            // Çünkü modelin içinde zaten Rescaling katmanı var.
-            .build()
-        var tImage = TensorImage(DataType.FLOAT32)
-        tImage.load(bitmap)
-        tImage = imageProcessor.process(tImage)
-
-        // B. Çıktı İçin Yer Ayır
-        // Model kaç tane sınıf biliyorsa (labels.size) o kadar çıktı verir.
-        // [1, 4] boyutunda bir çıktı (1 resim, 4 sınıf ihtimali)
-        val outputBuffer = Array(1) { FloatArray(labels.size) }
-
-        // C. Tahmin Et (Inference)
-        try {
-            interpreter?.run(tImage.buffer, outputBuffer)
-        } catch (e: Exception) {
-            return "Analiz Hatası: ${e.message}"
+    fun detect(bitmap: Bitmap) {
+        if (interpreter == null) {
+            listener.onError("Model henüz başlatılmadı.")
+            return
         }
 
-        // D. Sonuçları Yorumla
-        val sonuclar = outputBuffer[0] // Örn: [0.10, 0.85, 0.02, 0.03]
+        val inferenceTime = System.currentTimeMillis()
 
-        // En yüksek ihtimali bul
-        var maxIndex = 0
-        var maxScore = 0.0f
+        // 1. Resmi Hazırla (640x640 ve Normalize)
+        val imageProcessor = ImageProcessor.Builder()
+            .add(ResizeOp(inputSize, inputSize, ResizeOp.ResizeMethod.BILINEAR))
+            .add(NormalizeOp(0f, 255f)) // Pixel değerlerini 0-1 arasına çek
+            .add(CastOp(DataType.FLOAT32))
+            .build()
 
-        for (i in sonuclar.indices) {
-            if (sonuclar[i] > maxScore) {
-                maxScore = sonuclar[i]
-                maxIndex = i
+        var tensorImage = TensorImage(DataType.FLOAT32)
+        tensorImage.load(bitmap)
+        tensorImage = imageProcessor.process(tensorImage)
+
+        // 2. Çıktı Buffer'larını Hazırla
+        // YOLOv8 çıktısı: [1, 5, 8400] -> (1 batch, 4 koordinat + 1 sınıf skoru, 8400 kutu önerisi)
+        val outputBuffer = TensorBuffer.createFixedSize(intArrayOf(1, 5, 8400), DataType.FLOAT32)
+
+        // 3. Modeli Çalıştır
+        interpreter?.run(tensorImage.buffer, outputBuffer.buffer)
+
+        // 4. Sonuçları İşle
+        val bestBoxes = postProcess(outputBuffer.floatArray, bitmap.width, bitmap.height)
+
+        // 5. Sonuçları Gönder
+        if (bestBoxes.isEmpty()) {
+            listener.onEmptyDetect()
+        } else {
+            listener.onDetect(bestBoxes, System.currentTimeMillis() - inferenceTime)
+        }
+    }
+
+    private fun postProcess(outputs: FloatArray, imgWidth: Int, imgHeight: Int): List<DetectionResult> {
+        val results = ArrayList<DetectionResult>()
+        val rows = 8400
+        val dimensions = 5 // cx, cy, w, h, score
+
+        // YOLO çıktısını tara
+        for (i in 0 until rows) {
+            // outputs dizisi düzleştirilmiştir. İndeks hesaplaması:
+            // [0][4][i] erişimi için -> i + (4 * rows)
+
+            val score = outputs[i + (4 * rows)] // 5. satır skordur (Index 4)
+
+            if (score > confidenceThreshold) {
+                val cx = outputs[i + (0 * rows)]
+                val cy = outputs[i + (1 * rows)]
+                val w = outputs[i + (2 * rows)]
+                val h = outputs[i + (3 * rows)]
+
+                // Koordinatları resim boyutuna geri çevir
+                val x1 = (cx - w / 2) * imgWidth / inputSize
+                val y1 = (cy - h / 2) * imgHeight / inputSize
+                val x2 = (cx + w / 2) * imgWidth / inputSize
+                val y2 = (cy + h / 2) * imgHeight / inputSize
+
+                results.add(
+                    DetectionResult(
+                        boundingBox = RectF(x1, y1, x2, y2),
+                        score = score,
+                        label = "Çürük" // Tek sınıfımız var
+                    )
+                )
             }
         }
 
-        // Eğer modelin en yüksek tahmini bile %50'nin altındaysa, emin değildir.
-        if (maxScore < 0.50f) {
-            return "✅ TEMİZ GÖRÜNÜYOR\n\nHerhangi bir belirgin sorun tespit edilemedi.\n(Güven Skoru: %${(maxScore * 100).toInt()})"
-        }
-
-        // E. Sonucu Türkçeleştir ve Döndür
-        val tespitEdilen = if (maxIndex < labels.size) labels[maxIndex] else "Bilinmiyor"
-        val yuzde = (maxScore * 100).toInt()
-
-        val trMesaj = when(tespitEdilen) {
-            "Calculus" -> "Diş Taşı (Tartar)"
-            "Caries" -> "Diş Çürüğü"
-            "Data caries" -> "Diş Çürüğü" // Bazı veri setlerinde adı böyle geçer
-            "Gingivitis" -> "Diş Eti İltihabı"
-            "Mouth Ulcer" -> "Aft / Yara"
-            "Ulcers" -> "Aft / Yara"
-            else -> tespitEdilen
-        }
-
-        return "⚠️ TESPİT EDİLDİ\n\nBulgu: $trMesaj\nİhtimal: %$yuzde\n\nLütfen kesin tanı için hekiminize danışınız."
+        // Basit bir NMS (Üst üste binen kutuları temizleme) - İsteğe bağlı eklenebilir ama şimdilik ham veriyi döndürelim
+        // En yüksek skorlu olanları filtrelemek gerekebilir.
+        return results
     }
 }

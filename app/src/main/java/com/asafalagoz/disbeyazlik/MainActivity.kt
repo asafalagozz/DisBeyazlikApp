@@ -1,4 +1,4 @@
-package com.asafalagoz.disbeyazlik
+package com.asafalagoz.disbeyazlik // <-- Kendi paket adınla aynı olduğundan emin ol!
 
 import android.Manifest
 import android.app.Dialog
@@ -59,7 +59,37 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
 
         // Helperları Başlat
         segmentasyonHelper = DisSegmentasyonHelper(this)
-        curukHelper = CurukTespitHelper(this)
+
+// CurukHelper başlatma (DÜZELTİLMİŞ HALİ)
+        curukHelper = CurukTespitHelper(this, object : CurukTespitHelper.DetectorListener {
+            override fun onEmptyDetect() {
+                runOnUiThread {
+                    // Ekranda o an duran resmi al
+                    val currentBitmap = (viewBinding.imgSonuc.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    if (currentBitmap != null) {
+                        // Sonuç listesi boş olarak gönder (Temiz diş senaryosu)
+                        handleCariesResult(emptyList(), currentBitmap)
+                    }
+                }
+            }
+
+            override fun onDetect(results: List<DetectionResult>, inferenceTime: Long) {
+                runOnUiThread {
+                    // Ekranda o an duran resmi al
+                    val currentBitmap = (viewBinding.imgSonuc.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
+                    if (currentBitmap != null) {
+                        // Sonuçları işle ve çiz (Çürük var senaryosu)
+                        handleCariesResult(results, currentBitmap)
+                    }
+                }
+            }
+
+            override fun onError(error: String) {
+                runOnUiThread {
+                    Toast.makeText(this@MainActivity, "Hata: $error", Toast.LENGTH_LONG).show()
+                }
+            }
+        })
         cameraExecutor = Executors.newSingleThreadExecutor()
 
         // --- 1. MODU AL (Menüden gelen veriyi oku) ---
@@ -153,7 +183,6 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
 
     // --- BEYAZLIK ANALİZİ ---
     private fun beyazlikAnaliziYap(bitmap: Bitmap, x: Int, y: Int, w: Int, h: Int) {
-        // ... (Algoritma aynı kalıyor) ...
         var refL_toplam = 0.0; var refL_KareToplam = 0.0
         var refA_toplam = 0.0; var refB_toplam = 0.0; var refPikselSayisi = 0
         var sumR = 0L; var sumG = 0L; var sumB = 0L
@@ -301,64 +330,29 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         dialog.show()
     }
 
-    // --- SKOR HESAPLAMA (GÜNCELLENDİ: DAHA GERÇEKÇİ VE SIKI KALİBRASYON) ---
     private fun skorHesaplaAdil(img: Bitmap, maske: Bitmap, refL: Double, refB: Double): Double {
         var disL = 0.0; var disB = 0.0; var count = 0
-
-        // Model boyutu 224 olduğu için hesaplamayı da bu boyutta yapıyoruz
         val w = 224; val h = 224
-
-        // Ölçekleme
         val scaledImg = Bitmap.createScaledBitmap(img, w, h, true)
         val scaledMask = Bitmap.createScaledBitmap(maske, w, h, true)
-
         val pixels = IntArray(w * h); val mPixels = IntArray(w * h)
         scaledImg.getPixels(pixels, 0, w, 0, 0, w, h)
         scaledMask.getPixels(mPixels, 0, w, 0, 0, w, h)
-
         val lab = DoubleArray(3)
-
         for (i in pixels.indices) {
-            // Maskede beyaz olan yerleri (dişleri) al
             if (mPixels[i] != android.graphics.Color.TRANSPARENT) {
                 androidx.core.graphics.ColorUtils.colorToLAB(pixels[i], lab)
-                disL += lab[0] // L: Parlaklık (0-100)
-                disB += lab[2] // b: Sarı-Mavi Dengesi (Pozitif=Sarı)
+                disL += lab[0]; disB += lab[2]
                 count++
             }
         }
-
         if (count == 0) return 0.0
-
-        // ORTALAMALAR
-        val avgL = disL / count
-        val avgB = disB / count
-
-        // --- BİLİMSEL FORMÜL BAŞLANGICI (KALİBRE EDİLDİ) ---
-
-        // 1. PARLAKLIK SKORU (LUMINANCE SCORE)
-        // DEĞİŞİKLİK: Katsayı 165.0'dan 145.0'a çekildi.
-        // Neden? Diş minesinin "Specular Reflection" (Aynasal Yansıma) payını düştük.
-        // Artık yüksek puan almak için dişin, referans kağıda göre daha parlak olması gerekiyor.
+        val avgL = disL / count; val avgB = disB / count
         val parlaklikOrani = avgL / refL.coerceAtLeast(1.0)
-        val hamPuan = parlaklikOrani * 145.0 // (Eski değer: 165.0 idi)
-
-        // 2. SARILIK CEZASI (YELLOWNESS PENALTY)
-        // DEĞİŞİKLİK: Ceza katsayısı 1.5'ten 2.2'ye çıkarıldı.
-        // Neden? İnsan gözü sarı tonuna (Chroma) karşı çok hassastır.
-        // Sarı tonlu dişler artık daha fazla puan kaybedecek.
-        val sarilikCezasi = avgB * 2.2 // (Eski değer: 1.5 idi)
-
-        // 3. FİNAL HESAPLAMA
+        val hamPuan = parlaklikOrani * 145.0
+        val sarilikCezasi = avgB * 2.2
         var finalSkor = hamPuan - sarilikCezasi
-
-        // Işık Patlaması (Glare) Freni
-        // Referans çok parlaksa (flaş patlaması), skoru normalize et.
-        if (refL > 98.0) {
-            finalSkor -= (refL - 98.0) * 3.0
-        }
-
-        // Skor Aralığı: 5.0 ile 98.5 arasında tut (Asla 100 verme, doğada imkansızdır)
+        if (refL > 98.0) { finalSkor -= (refL - 98.0) * 3.0 }
         return finalSkor.coerceIn(5.0, 98.5)
     }
 
@@ -427,7 +421,6 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
                     viewBinding.imgSonuc.setImageBitmap(bitmap)
                     viewBinding.imgSonuc.visibility = View.VISIBLE
 
-                    // Beyazlık modunda onay butonunu ve kutuyu göster
                     viewBinding.referansKutu.visibility = View.VISIBLE
                     viewBinding.btnOnayla.visibility = View.VISIBLE
 
@@ -438,29 +431,117 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         })
     }
 
+    // --- YENİLENEN ÇÜRÜK MODU (FOTOĞRAF ÇEKİNCE ÇALIŞIR) ---
     private fun takePhotoForCaries() {
         val imageCapture = imageCapture ?: return
+        // Çürük tespiti için flaş önemlidir
         if (imageCapture.flashMode != ImageCapture.FLASH_MODE_ON) imageCapture.flashMode = ImageCapture.FLASH_MODE_ON
+
         imageCapture.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
-            override fun onError(exc: ImageCaptureException) {}
+            override fun onError(exc: ImageCaptureException) {
+                Toast.makeText(baseContext, "Fotoğraf çekilemedi: ${exc.message}", Toast.LENGTH_SHORT).show()
+            }
+
             override fun onCaptureSuccess(image: ImageProxy) {
                 val bitmap = imageProxyToBitmap(image)
-                image.close()
-                if (bitmap != null) {
-                    viewBinding.viewFinder.visibility = View.GONE
-                    viewBinding.imgSonuc.setImageBitmap(bitmap)
-                    viewBinding.imgSonuc.visibility = View.VISIBLE
+                image.close() // Belleği boşalt
 
-                    val sonucMesaji = curukHelper.analiziBaslat(bitmap)
-                    android.app.AlertDialog.Builder(this@MainActivity)
-                        .setTitle("🔍 Doku Sağlığı Analizi")
-                        .setMessage(sonucMesaji)
-                        .setPositiveButton("Tamam") { _, _ -> resetToCamera() }
-                        .setCancelable(false)
-                        .show()
+                if (bitmap != null) {
+                    // Kamera arayüzünü gizle, sonucu göster
+                    viewBinding.viewFinder.visibility = View.GONE
+                    viewBinding.imgSonuc.visibility = View.VISIBLE
+                    viewBinding.root.findViewById<View>(R.id.panel_isik_uyari).visibility = View.GONE
+                    viewBinding.btnFotoCek.visibility = View.GONE
+
+                    // --- ÇÜRÜK ANALİZİ BAŞLATIYORUZ ---
+                    // Helper sınıfına resmi veriyoruz, o bize DetectionResult listesi dönüyor
+                    // Not: CurukTespitHelper sınıfını buna göre güncellemiştik.
+                    // Burada Helper'ın 'detect' metodunu kullanacağız ama Helper şu an Listener yapısında.
+                    // O yüzden Helper'a resmi veriyoruz, sonuç Listener'a düşecek.
+
+                    curukHelper.detect(bitmap)
+
+                    // Ekrana geçici olarak orijinal resmi koyalım, sonuç gelince boyalı halini koyacağız
+                    viewBinding.imgSonuc.setImageBitmap(bitmap)
                 }
             }
         })
+    }
+
+    // --- GÜNCELLENMİŞ SONUÇ GÖSTERME FONKSİYONU ---
+    private fun handleCariesResult(results: List<DetectionResult>, bitmap: Bitmap) {
+        // 1. Önce resmi boyayalım ve ekrana basalım
+        // Eğer sonuç listesi boşsa (Temizse) orijinal resmi, doluysa (Çürükse) kutulu resmi gösterir.
+        val gosterilecekBitmap = if (results.isEmpty()) bitmap else cizimYap(bitmap, results)
+
+        viewBinding.imgSonuc.setImageBitmap(gosterilecekBitmap)
+        viewBinding.imgSonuc.visibility = View.VISIBLE
+
+        // Diğer butonları gizle
+        viewBinding.viewFinder.visibility = View.GONE
+        viewBinding.root.findViewById<View>(R.id.panel_isik_uyari).visibility = View.GONE
+        viewBinding.btnFotoCek.visibility = View.GONE
+
+        // 2. Mesajı Hazırla
+        val baslik: String
+        val mesaj: String
+        val ikon: String
+
+        if (results.isEmpty()) {
+            baslik = "✅ Dişler Temiz Görünüyor"
+            mesaj = "Yapay zeka belirgin bir çürük izine rastlamadı.\n(Ön taramadır, kesin tanı değildir.)"
+            ikon = "🦷"
+        } else {
+            val sayi = results.size
+            val enYuksekSkor = results.maxOf { it.score } * 100
+            baslik = "⚠️ $sayi Adet Şüpheli Bölge"
+            mesaj = "Yapay zeka %${enYuksekSkor.toInt()} oranında risk tespit etti.\nKırmızı kutucukları inceleyin."
+            ikon = "🚨"
+        }
+
+        // 3. Diyalog Oluştur (AŞAĞIDA GÖSTERME AYARI İLE)
+        val builder = android.app.AlertDialog.Builder(this)
+        builder.setTitle(baslik)
+        builder.setMessage(mesaj)
+        builder.setIcon(android.R.drawable.ic_dialog_info) // Varsayılan bir ikon
+
+        // "Tamam"a basınca sadece diyaloğu kapat, resmi incelemeye devam etsin
+        builder.setPositiveButton("İncele") { dialog, _ ->
+            dialog.dismiss()
+            // Kullanıcı resme bakabilsin. Geri dönmek için resme tıklaması gerekecek.
+            Toast.makeText(this, "Kameraya dönmek için resme tıkla", Toast.LENGTH_LONG).show()
+        }
+
+        val dialog = builder.create()
+
+        // 🔥 İŞTE ÇÖZÜM BURADA: Diyaloğu EKRANIN ALTINA alıyoruz
+        dialog.window?.setGravity(android.view.Gravity.BOTTOM)
+
+        dialog.show()
+    }
+    // --- KUTU ÇİZME FONKSİYONU ---
+    private fun cizimYap(bitmap: Bitmap, results: List<DetectionResult>): Bitmap {
+        val kopyaBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(kopyaBitmap)
+
+        val paint = Paint().apply {
+            color = Color.RED
+            style = Paint.Style.STROKE
+            strokeWidth = 5f
+        }
+        val textPaint = Paint().apply {
+            color = Color.RED
+            textSize = 40f
+            style = Paint.Style.FILL
+            isFakeBoldText = true
+        }
+
+        for (res in results) {
+            canvas.drawRect(res.boundingBox, paint)
+            val skorYuzde = (res.score * 100).toInt()
+            canvas.drawText("%$skorYuzde", res.boundingBox.left, res.boundingBox.top - 10, textPaint)
+        }
+        return kopyaBitmap
     }
 
     private fun imageProxyToBitmap(image: ImageProxy): Bitmap? {
@@ -469,7 +550,10 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
         val matrix = Matrix()
         matrix.postRotate(image.imageInfo.rotationDegrees.toFloat())
-        matrix.postScale(-1f, 1f)
+        // Ön kameradaysa aynala, arka kameraysa normal bırak
+        if (kameraYonu == CameraSelector.DEFAULT_FRONT_CAMERA) {
+            matrix.postScale(-1f, 1f)
+        }
         return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
     }
 
@@ -535,7 +619,6 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             }
         }
     }
-    // --- MOTİVASYON MESAJI FONKSİYONU ---
     private fun getMotivationMessage(score: Double): String {
         return when {
             score < 50.0 -> "Doğal tonlarda.\nBeyazlatma ürünleri veya diş beyazlatma işlemini düşünebilirsiniz."
