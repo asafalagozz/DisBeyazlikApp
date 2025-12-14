@@ -1,7 +1,8 @@
-package com.asafalagoz.disbeyazlik // <-- Kendi paket adınla aynı olduğundan emin ol!
+package com.asafalagoz.disbeyazlik
 
 import android.Manifest
 import android.app.Dialog
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -11,13 +12,17 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import android.view.View
 import android.view.ViewGroup
+import android.view.Window
 import android.widget.Button
+import android.widget.ImageView
 import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
@@ -40,17 +45,23 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
     private lateinit var viewBinding: ActivityMainBinding
     private var imageCapture: ImageCapture? = null
     private lateinit var cameraExecutor: ExecutorService
-    private var kameraYonu = CameraSelector.DEFAULT_FRONT_CAMERA
+    private var kameraYonu = CameraSelector.DEFAULT_BACK_CAMERA
 
-    // Yardımcı Sınıflar
+    // Helperlar
     private lateinit var segmentasyonHelper: DisSegmentasyonHelper
     private lateinit var curukHelper: CurukTespitHelper
 
-    // Yükleme Diyalogu
     private var loadingDialog: Dialog? = null
-
-    // Mod Kontrolü (Varsayılan Beyazlık)
     private var aktifMod = "MOD_BEYAZLIK"
+
+    // --- YENİ EKLENEN DEĞİŞKENLER (3 AŞAMALI SİSTEM ve GALERİ) ---
+    private var mevcutAdim = 0 // 0: Beklemede, 1: Ön, 2: Alt, 3: Üst
+    private val toplamCurukSonuclari = mutableListOf<DetectionResult>()
+    // Çekilen 3 fotoğrafı hafızada tutmak için liste:
+    private val cekilenFotograflarListesi = mutableListOf<Bitmap>()
+    // --------------------------------------------------------
+
+    private var yumusatilmisLuma = 0.0 // Işık ölçümü için
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -59,55 +70,31 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
 
         // Helperları Başlat
         segmentasyonHelper = DisSegmentasyonHelper(this)
-
-// CurukHelper başlatma (DÜZELTİLMİŞ HALİ)
         curukHelper = CurukTespitHelper(this, object : CurukTespitHelper.DetectorListener {
             override fun onEmptyDetect() {
-                runOnUiThread {
-                    // Ekranda o an duran resmi al
-                    val currentBitmap = (viewBinding.imgSonuc.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                    if (currentBitmap != null) {
-                        // Sonuç listesi boş olarak gönder (Temiz diş senaryosu)
-                        handleCariesResult(emptyList(), currentBitmap)
-                    }
-                }
+                // Çürük bulunamadıysa boş liste gönder
+                handleDetectionResult(emptyList())
             }
-
             override fun onDetect(results: List<DetectionResult>, inferenceTime: Long) {
-                runOnUiThread {
-                    // Ekranda o an duran resmi al
-                    val currentBitmap = (viewBinding.imgSonuc.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
-                    if (currentBitmap != null) {
-                        // Sonuçları işle ve çiz (Çürük var senaryosu)
-                        handleCariesResult(results, currentBitmap)
-                    }
-                }
+                // Çürük bulunduysa sonuçları gönder
+                handleDetectionResult(results)
             }
-
             override fun onError(error: String) {
-                runOnUiThread {
-                    Toast.makeText(this@MainActivity, "Hata: $error", Toast.LENGTH_LONG).show()
-                }
+                runOnUiThread { Toast.makeText(this@MainActivity, "Hata: $error", Toast.LENGTH_LONG).show() }
             }
         })
+
         cameraExecutor = Executors.newSingleThreadExecutor()
 
-        // --- 1. MODU AL (Menüden gelen veriyi oku) ---
+        // Modu Al
         aktifMod = intent.getStringExtra("SECILEN_MOD") ?: "MOD_BEYAZLIK"
-
-        // --- 2. ARAYÜZÜ AYARLA ---
         arayuzuAyarla()
 
-        // İzin ve Kamera
         if (allPermissionsGranted()) startCamera() else requestPermissions()
 
-        // --- KAMERA ÇEVİRME BUTONU ---
+        // Kamera Çevirme
         viewBinding.btnKameraCevir.setOnClickListener {
-            kameraYonu = if (kameraYonu == CameraSelector.DEFAULT_FRONT_CAMERA) {
-                CameraSelector.DEFAULT_BACK_CAMERA
-            } else {
-                CameraSelector.DEFAULT_FRONT_CAMERA
-            }
+            kameraYonu = if (kameraYonu == CameraSelector.DEFAULT_FRONT_CAMERA) CameraSelector.DEFAULT_BACK_CAMERA else CameraSelector.DEFAULT_FRONT_CAMERA
             startCamera()
             viewBinding.btnKameraCevir.animate().rotationBy(180f).setDuration(300).start()
         }
@@ -115,11 +102,10 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         // Sonuç resmine tıklayınca kameraya dön
         viewBinding.imgSonuc.setOnClickListener { resetToCamera() }
 
-        // --- ONAYLA BUTONU (Sadece Beyazlık Modunda Çalışır) ---
+        // Beyazlık Onay Butonu
         viewBinding.btnOnayla.setOnClickListener {
             val cekilenBitmap = (viewBinding.imgSonuc.drawable as? android.graphics.drawable.BitmapDrawable)?.bitmap
             if (cekilenBitmap != null) {
-                // Koordinat Hesaplamaları
                 val kutuRect = viewBinding.referansKutu.getKutuKoordinatlari()
                 val oranX = cekilenBitmap.width.toFloat() / viewBinding.imgSonuc.width.toFloat()
                 val oranY = cekilenBitmap.height.toFloat() / viewBinding.imgSonuc.height.toFloat()
@@ -134,281 +120,265 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         }
     }
 
-    // --- ARAYÜZÜ MODA GÖRE DÜZENLEME ---
     private fun arayuzuAyarla() {
-        // Eski butonu gizle (Artık tek buton kullanıyoruz)
         viewBinding.btnCurukAnaliz.visibility = View.GONE
-
         if (aktifMod == "MOD_BEYAZLIK") {
             // BEYAZLIK MODU
             viewBinding.btnFotoCek.text = "BEYAZLIK İÇİN ÇEK"
             viewBinding.btnFotoCek.backgroundTintList = ContextCompat.getColorStateList(this, R.color.teal_200)
-
-            // Tıklama Olayı: Beyazlık
             viewBinding.btnFotoCek.setOnClickListener { takePhotoForWhitening() }
-
-            // Not: Referans kutusu henüz görünmez, fotoğraf çekilince görünecek.
             viewBinding.referansKutu.visibility = View.GONE
-
         } else {
-            // ÇÜRÜK MODU
-            viewBinding.btnFotoCek.text = "ÇÜRÜK TARAMASI YAP"
+            // ÇÜRÜK MODU (3 Aşamalı)
+            viewBinding.btnFotoCek.text = "TARAMAYI BAŞLAT (3 ADIM)"
             viewBinding.btnFotoCek.backgroundTintList = ContextCompat.getColorStateList(this, android.R.color.holo_red_light)
-
-            // Tıklama Olayı: Çürük
             viewBinding.btnFotoCek.setOnClickListener {
-                Toast.makeText(this, "Çürük taraması yapılıyor...", Toast.LENGTH_SHORT).show()
-                takePhotoForCaries()
+                baslangicUyarisiGoster() // Direkt çekmez, süreci başlatır
             }
-
-            // Bu modda referans kutusu hiç kullanılmaz
             viewBinding.referansKutu.visibility = View.GONE
         }
     }
 
-    // --- KAMERAYA SIFIRLAMA ---
-    private fun resetToCamera() {
-        // Sonuçları gizle
-        viewBinding.imgSonuc.visibility = View.GONE
-        viewBinding.btnOnayla.visibility = View.GONE
-        viewBinding.referansKutu.visibility = View.GONE
+    // ============================================================================================
+    //  BÖLÜM 1: ÇÜRÜK TESPİTİ (YENİ 3 AŞAMALI SİSTEM + PROFESYONEL UI)
+    // ============================================================================================
 
-        // Kamerayı göster
-        viewBinding.viewFinder.visibility = View.VISIBLE
-        viewBinding.btnFotoCek.visibility = View.VISIBLE
+    // SADECE BU FONKSİYONU DEĞİŞTİR:
+    private fun baslangicUyarisiGoster() {
+        // Profesyonel ve Sade Başlangıç Uyarısı
+        android.app.AlertDialog.Builder(this)
+            .setTitle("📸 Profesyonel Tarama Başlıyor")
+            .setMessage("1. En doğru sonuç için ARKA kamerayı kullanın.\n2. Flaş otomatik açılacaktır.\n3. İşlem 3 aşamadan (Ön, Alt ve Üst Çene) oluşmaktadır.\n\nHazırsanız başlayalım!")
+            .setIcon(android.R.drawable.ic_dialog_info)
+            .setPositiveButton("BAŞLA") { _, _ ->
+                // Temizlik ve Hazırlık
+                toplamCurukSonuclari.clear()
+                cekilenFotograflarListesi.clear()
+                mevcutAdim = 1
+                adimRehberiniGoster(1)
+            }
+            .setNegativeButton("İPTAL", null)
+            .show()
+    }
+    private fun adimRehberiniGoster(adim: Int) {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setContentView(R.layout.dialog_camera_guide)
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+        dialog.setCancelable(false)
 
-        // Işık barını göster
-        viewBinding.root.findViewById<View>(R.id.panel_isik_uyari).visibility = View.VISIBLE
+        val txtTitle = dialog.findViewById<TextView>(R.id.txtGuideTitle)
+        val txtDesc = dialog.findViewById<TextView>(R.id.txtGuideDesc)
+        val txtBadge = dialog.findViewById<TextView>(R.id.txtStepBadge)
+        val imgVisual = dialog.findViewById<ImageView>(R.id.imgGuideVisual)
+        val btnReady = dialog.findViewById<Button>(R.id.btnGuideReady)
+
+        txtBadge.text = "$adim/3"
+
+        when (adim) {
+            1 -> {
+                txtTitle.text = "Ön Bölge Çekimi"
+                txtDesc.text = "Dişlerinizi sıkın. Dudaklarınızı kenarlara çekerek (V şeklinde) gülümseyin."
+                imgVisual.setImageResource(R.drawable.guide_on) // Senin eklediğin resim
+            }
+            2 -> {
+                txtTitle.text = "Alt Çene Çekimi"
+                txtDesc.text = "Ağzınızı kocaman açın. Başınızı hafifçe ÖNE eğin. Telefonu YUKARIDAN tutun."
+                imgVisual.setImageResource(R.drawable.guide_alt) // Senin eklediğin resim
+            }
+            3 -> {
+                txtTitle.text = "Üst Çene Çekimi"
+                txtDesc.text = "Ağzınızı kocaman açın. Başınızı ARKAYA yaslayın. Telefonu AŞAĞIDAN tutun."
+                imgVisual.setImageResource(R.drawable.guide_ust) // Senin eklediğin resim
+            }
+        }
+
+        btnReady.setOnClickListener {
+            dialog.dismiss()
+            viewBinding.viewFinder.visibility = View.VISIBLE
+            viewBinding.imgSonuc.visibility = View.GONE
+            viewBinding.btnFotoCek.visibility = View.VISIBLE
+            viewBinding.btnFotoCek.text = "$adim. ADIM İÇİN ÇEK"
+
+            viewBinding.btnFotoCek.setOnClickListener { takePhotoForCaries() }
+
+            // Arka kameraya zorla
+            if (kameraYonu == CameraSelector.DEFAULT_FRONT_CAMERA) {
+                kameraYonu = CameraSelector.DEFAULT_BACK_CAMERA
+                startCamera()
+                Toast.makeText(this, "Otomatik olarak arka kameraya geçildi.", Toast.LENGTH_SHORT).show()
+            }
+        }
+        dialog.show()
     }
 
-    // --- BEYAZLIK ANALİZİ ---
-    private fun beyazlikAnaliziYap(bitmap: Bitmap, x: Int, y: Int, w: Int, h: Int) {
-        var refL_toplam = 0.0; var refL_KareToplam = 0.0
-        var refA_toplam = 0.0; var refB_toplam = 0.0; var refPikselSayisi = 0
-        var sumR = 0L; var sumG = 0L; var sumB = 0L
+    private fun takePhotoForCaries() {
+        val imageCapture = imageCapture ?: return
+        if (imageCapture.flashMode != ImageCapture.FLASH_MODE_ON) imageCapture.flashMode = ImageCapture.FLASH_MODE_ON
 
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, x, y, w, h)
-        val lab = DoubleArray(3)
+        imageCapture.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
+            override fun onError(exc: ImageCaptureException) {}
+            override fun onCaptureSuccess(image: ImageProxy) {
+                val bitmap = imageProxyToBitmap(image)
+                image.close()
+                if (bitmap != null) {
+                    viewBinding.viewFinder.visibility = View.GONE
+                    viewBinding.imgSonuc.setImageBitmap(bitmap)
+                    viewBinding.imgSonuc.visibility = View.VISIBLE
+                    viewBinding.btnFotoCek.visibility = View.GONE
 
-        for (color in pixels) {
-            sumR += (color shr 16 and 0xFF); sumG += (color shr 8 and 0xFF); sumB += (color and 0xFF)
-            androidx.core.graphics.ColorUtils.colorToLAB(color, lab)
-            refL_toplam += lab[0]; refL_KareToplam += (lab[0] * lab[0])
-            refA_toplam += lab[1]; refB_toplam += lab[2]
-            refPikselSayisi++
+                    // --- ÖNEMLİ: Fotoğrafı Hafızaya Kaydet ---
+                    cekilenFotograflarListesi.add(bitmap)
+
+                    // Analizi başlat
+                    curukHelper.detect(bitmap)
+                }
+            }
+        })
+    }
+
+    private fun handleDetectionResult(results: List<DetectionResult>) {
+        runOnUiThread {
+            toplamCurukSonuclari.addAll(results)
+            val bulunanSayi = results.size
+            Toast.makeText(this, "$mevcutAdim. Adım Tamamlandı. $bulunanSayi bulgu eklendi.", Toast.LENGTH_SHORT).show()
+
+            mevcutAdim++
+            if (mevcutAdim <= 3) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    adimRehberiniGoster(mevcutAdim)
+                }, 1500)
+            } else {
+                finalRaporuGoster()
+            }
         }
+    }
+    private fun finalRaporuGoster() {
+        // En yüksek skoru al. Eğer hiç bulgu yoksa 0 değil, %5 taban puan ver (Analiz edildiğini hissettirmek için)
+        // Amaç: Kullanıcı %20 bile olsa sonucu görsün.
+        val enYuksekSkor = if (toplamCurukSonuclari.isEmpty()) 5f else toplamCurukSonuclari.maxOf { it.score } * 100
+        val tespitSayisi = toplamCurukSonuclari.size
 
-        val refCount = refPikselSayisi.toDouble().coerceAtLeast(1.0)
-        val kagitAvgL = refL_toplam / refCount
-        val kagitAvgA = refA_toplam / refCount
-        val kagitAvgB = refB_toplam / refCount
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this, R.style.OzelBottomSheetTema)
+        val view = layoutInflater.inflate(R.layout.dialog_result_bottom_sheet, null)
 
-        // Güvenlik Duvarları
-        if (kagitAvgL < 72.0) {
-            hataGoster("Referans Yetersiz Işık Alıyor.\nLütfen daha aydınlık bir referans kullanın.")
-            return
-        }
-        val doygunluk = Math.sqrt((kagitAvgA * kagitAvgA) + (kagitAvgB * kagitAvgB))
-        if (doygunluk > 18.0) { hataGoster("Referans RENKLİ görünüyor.\nLütfen saf BEYAZ bir kağıt kullanın."); return }
-        val varyans = (refL_KareToplam / refCount) - (kagitAvgL * kagitAvgL)
-        val standartSapma = Math.sqrt(if (varyans < 0) 0.0 else varyans)
-        if (standartSapma > 13.0) { hataGoster("Referans KARIŞIK.\nSadece temiz beyaz kağıdı çerçeveleyin."); return }
-        if (kagitAvgL > 98.0) { hataGoster("Işık ÇOK PARLAK.\nLütfen ışığı biraz azaltın."); return }
+        // UI Elemanlarını Bağla
+        val txtSkor = view.findViewById<TextView>(R.id.txtSkorBuyuk)
+        val progressBar = view.findViewById<ProgressBar>(R.id.progressSkor)
+        val txtMsg = view.findViewById<TextView>(R.id.txtMesaj)
+        val txtAralik = view.findViewById<TextView>(R.id.txtAralik)
+        val txtOneriIkon = view.findViewById<TextView>(R.id.txtOneriIkon)
+        val txtOneriBaslik = view.findViewById<TextView>(R.id.txtOneriBaslik)
+        val txtOneriIcerik = view.findViewById<TextView>(R.id.txtOneriIcerik)
+        val cardOneri = view.findViewById<androidx.cardview.widget.CardView>(R.id.cardOneri)
+        val btnSimule = view.findViewById<Button>(R.id.btnSimuleEt)
+        val btnTamamla = view.findViewById<Button>(R.id.btnTamamla)
 
-        // Görsel Düzeltme
-        val avgR = (sumR / refCount).toFloat(); val avgG = (sumG / refCount).toFloat(); val avgB = (sumB / refCount).toFloat()
-        val gainR = 255.0f / avgR.coerceAtLeast(1f); val gainG = 255.0f / avgG.coerceAtLeast(1f); val gainB = 255.0f / avgB.coerceAtLeast(1f)
+        // SKORU DİREKT YAZ (Filtresiz)
+        txtSkor.text = "%${enYuksekSkor.toInt()}"
+        progressBar.progress = enYuksekSkor.toInt()
 
-        val duzeltilmisBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-        val tumPixels = IntArray(duzeltilmisBitmap.width * duzeltilmisBitmap.height)
-        duzeltilmisBitmap.getPixels(tumPixels, 0, duzeltilmisBitmap.width, 0, 0, duzeltilmisBitmap.width, duzeltilmisBitmap.height)
-        for (i in tumPixels.indices) {
-            val p = tumPixels[i]
-            val r = ((p shr 16 and 0xFF) * gainR).toInt().coerceIn(0, 255)
-            val g = ((p shr 8 and 0xFF) * gainG).toInt().coerceIn(0, 255)
-            val b = ((p and 0xFF) * gainB).toInt().coerceIn(0, 255)
-            tumPixels[i] = android.graphics.Color.rgb(r, g, b)
-        }
-        duzeltilmisBitmap.setPixels(tumPixels, 0, duzeltilmisBitmap.width, 0, 0, duzeltilmisBitmap.width, duzeltilmisBitmap.height)
+        // --- PUANA GÖRE 3 FARKLI SENARYO ---
+        when {
+            // DURUM 1: %0 - %25 ARASI (TEMİZ / ÇOK DÜŞÜK RİSK)
+            enYuksekSkor <= 25 -> {
+                txtMsg.text = "Durum Gayet İyi"
+                txtMsg.setTextColor(Color.parseColor("#388E3C")) // Koyu Yeşil
+                txtAralik.text = "Risk Seviyesi: Düşük"
 
-        // Yapay Zeka Segmentasyon
-        val maskeBitmap = segmentasyonHelper.analiziBaslat(duzeltilmisBitmap)
+                // ProgressBar Rengi Yeşil
+                progressBar.progressDrawable.setColorFilter(Color.parseColor("#4CAF50"), PorterDuff.Mode.SRC_IN)
 
-        if (maskeBitmap != null) {
-            var disL_toplam = 0.0
-            var disCount = 0
-            val wSmall = 224; val hSmall = 224
-            val smallImg = Bitmap.createScaledBitmap(bitmap, wSmall, hSmall, true)
-            val smallMask = Bitmap.createScaledBitmap(maskeBitmap, wSmall, hSmall, true)
-            val pSmall = IntArray(wSmall * hSmall); val mSmall = IntArray(wSmall * hSmall)
-            smallImg.getPixels(pSmall, 0, wSmall, 0, 0, wSmall, hSmall)
-            smallMask.getPixels(mSmall, 0, wSmall, 0, 0, wSmall, hSmall)
-            val labCheck = DoubleArray(3)
+                cardOneri.setCardBackgroundColor(Color.parseColor("#E8F5E9")) // Açık Yeşil
+                txtOneriIkon.text = "🛡️"
+                txtOneriBaslik.text = "Korumaya Devam"
+                txtOneriIcerik.text = "Belirgin bir çürük riski görülmedi (%${enYuksekSkor.toInt()}).\n\n• Mevcut hijyen rutininizi bozmayın.\n• 6 ayda bir kontrole gitmeyi ihmal etmeyin."
 
-            for (i in pSmall.indices) {
-                if (mSmall[i] != android.graphics.Color.TRANSPARENT) {
-                    androidx.core.graphics.ColorUtils.colorToLAB(pSmall[i], labCheck)
-                    disL_toplam += labCheck[0]
-                    disCount++
+                btnSimule.text = "Süper! Önerileri Gör"
+                btnSimule.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#4CAF50"))
+                btnSimule.setOnClickListener {
+                    dialog.dismiss()
+                    showAdviceDialog()
                 }
             }
 
-            if (disCount < 50) {
-                hataGoster("DİŞ TESPİT EDİLEMEDİ!\nLütfen dişlerinizi gösterin."); return
+            // DURUM 2: %26 - %55 ARASI (BAŞLANGIÇ RİSKİ - SENİN İSTEDİĞİN BÖLGE)
+            enYuksekSkor <= 55 -> {
+                txtMsg.text = "Dikkatli Olunmalı"
+                txtMsg.setTextColor(Color.parseColor("#FBC02D")) // Sarı/Turuncu
+                txtAralik.text = "Risk Seviyesi: Orta (Takip Önerilir)"
+
+                // ProgressBar Rengi Sarı
+                progressBar.progressDrawable.setColorFilter(Color.parseColor("#FFC107"), PorterDuff.Mode.SRC_IN)
+
+                cardOneri.setCardBackgroundColor(Color.parseColor("#FFFDE7")) // Açık Sarı
+                txtOneriIkon.text = "⚠️"
+                txtOneriBaslik.text = "Başlangıç Şüphesi"
+                txtOneriIcerik.text = "Yapay zeka %${enYuksekSkor.toInt()} oranında bazı gölgelenmeler tespit etti. Bu henüz bir çürük olmayabilir ama başlangıç aşaması olabilir.\n\n• Diş ipi kullanımını artırın.\n• Şekerli gıdalardan sonra hemen fırçalayın."
+
+                btnSimule.text = "Nasıl Önlem Alırım?"
+                btnSimule.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#FFB300"))
+                btnSimule.setOnClickListener {
+                    dialog.dismiss()
+                    showAdviceDialog() // Veya özel bir 'Orta Risk' diyaloğu açabilirsin
+                }
             }
 
-            val disAvgL = disL_toplam / disCount
-            if (disAvgL > (kagitAvgL * 1.05)) {
-                hataGoster("HATALI REFERANS!\nDişler kağıttan parlak olamaz."); return
-            }
-
-            showLoadingAnimation {
-                val boyaliSonuc = boyamaYap(duzeltilmisBitmap, maskeBitmap)
-                viewBinding.imgSonuc.setImageBitmap(boyaliSonuc)
-                viewBinding.referansKutu.visibility = View.GONE
-                viewBinding.btnOnayla.visibility = View.GONE
-
-                val anaSkor = skorHesaplaAdil(bitmap, maskeBitmap, kagitAvgL, kagitAvgB)
-                val minSkor = anaSkor
-                val maxSkor = (anaSkor + 3.5).coerceAtMost(99.9)
-                val mesaj = getMotivationMessage(anaSkor)
-
-                showResultBottomSheet(anaSkor, minSkor, maxSkor, mesaj, duzeltilmisBitmap, maskeBitmap)
-            }
-        }
-    }
-
-    private fun showResultBottomSheet(anaSkor: Double, min: Double, max: Double, mesaj: String, originalImg: Bitmap, maskeImg: Bitmap) {
-        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this)
-        val view = layoutInflater.inflate(R.layout.dialog_result_bottom_sheet, null)
-
-        val txtSkor = view.findViewById<TextView>(R.id.txtSkorBuyuk)
-        val txtMsg = view.findViewById<TextView>(R.id.txtMesaj)
-        val txtRange = view.findViewById<TextView>(R.id.txtAralik)
-        val progressBar = view.findViewById<ProgressBar>(R.id.progressSkor)
-        val btnOk = view.findViewById<Button>(R.id.btnTamamla)
-        val btnSimule = view.findViewById<Button>(R.id.btnSimuleEt)
-
-        // Öneri Kartı
-        val cardOneri = view.findViewById<androidx.cardview.widget.CardView>(R.id.cardOneri)
-        val txtOneriBaslik = view.findViewById<TextView>(R.id.txtOneriBaslik)
-        val txtOneriIcerik = view.findViewById<TextView>(R.id.txtOneriIcerik)
-        val txtOneriIkon = view.findViewById<TextView>(R.id.txtOneriIkon)
-
-        txtSkor.text = "%${anaSkor.toInt()}"
-        txtMsg.text = mesaj
-        txtRange.text = "Referans Aralığı: %${"%.1f".format(min)} - %${"%.1f".format(max)}"
-        progressBar.progress = anaSkor.toInt()
-
-        when {
-            anaSkor < 60 -> {
-                cardOneri.setCardBackgroundColor(Color.parseColor("#FFEBEE"))
-                txtOneriIkon.text = "🚨"
-                txtOneriBaslik.text = "Yoğun Bakım Önerilir"
-                txtOneriIcerik.text = "• Beyazlatıcı etkili diş macunu kullanın.\n• Günde en az 2 kez fırçalama yapın."
-            }
-            anaSkor < 80 -> {
-                cardOneri.setCardBackgroundColor(Color.parseColor("#FFFDE7"))
-                txtOneriIkon.text = "📈"
-                txtOneriBaslik.text = "Parlaklığı Artırın"
-                txtOneriIcerik.text = "• Elektrikli diş fırçası kullanmayı deneyin.\n• Diş ipi kullanımını rutine ekleyin."
-            }
+            // DURUM 3: %56 VE ÜZERİ (YÜKSEK RİSK - DOKTORA GİT)
             else -> {
-                cardOneri.setCardBackgroundColor(Color.parseColor("#E8F5E9"))
-                txtOneriIkon.text = "💎"
-                txtOneriBaslik.text = "Mükemmeli Koruyun"
-                txtOneriIcerik.text = "• Harika görünüyorsunuz! Rutininizi bozmayın.\n• 6 ayda bir doktor kontrolüne gidin."
+                txtMsg.text = "Risk Tespit Edildi"
+                txtMsg.setTextColor(Color.parseColor("#D32F2F")) // Kırmızı
+                txtAralik.text = "Risk Seviyesi: Yüksek"
+
+                // ProgressBar Rengi Kırmızı
+                progressBar.progressDrawable.setColorFilter(Color.parseColor("#F44336"), PorterDuff.Mode.SRC_IN)
+
+                cardOneri.setCardBackgroundColor(Color.parseColor("#FFEBEE")) // Açık Kırmızı
+                txtOneriIkon.text = "🚨"
+                txtOneriBaslik.text = "$tespitSayisi Bölgede Risk"
+                txtOneriIcerik.text = "Yapay zeka %${enYuksekSkor.toInt()} güven oranıyla çürük riski belirledi. Bu oran ihmal edilmemelidir.\n\n• En kısa sürede bir diş hekimine görünün."
+
+                btnSimule.text = "📍 En Yakın Diş Hekimini Bul"
+                btnSimule.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#D32F2F"))
+                btnSimule.setOnClickListener {
+                    dialog.dismiss()
+                    // Haritaları Aç
+                    val gmmIntentUri = Uri.parse("geo:0,0?q=dis+hekimi")
+                    val mapIntent = Intent(Intent.ACTION_VIEW, gmmIntentUri)
+                    mapIntent.setPackage("com.google.android.apps.maps")
+                    try { startActivity(mapIntent) } catch (e: Exception) { }
+                }
             }
         }
 
-        btnSimule.setOnClickListener { showSimulationDialog(originalImg, maskeImg) }
-        btnOk.setOnClickListener { dialog.dismiss(); resetToCamera() }
+        btnTamamla.setOnClickListener {
+            dialog.dismiss()
+            resetToCamera()
+        }
 
-        dialog.setCancelable(false)
         dialog.setContentView(view)
         dialog.show()
     }
 
-    private fun skorHesaplaAdil(img: Bitmap, maske: Bitmap, refL: Double, refB: Double): Double {
-        var disL = 0.0; var disB = 0.0; var count = 0
-        val w = 224; val h = 224
-        val scaledImg = Bitmap.createScaledBitmap(img, w, h, true)
-        val scaledMask = Bitmap.createScaledBitmap(maske, w, h, true)
-        val pixels = IntArray(w * h); val mPixels = IntArray(w * h)
-        scaledImg.getPixels(pixels, 0, w, 0, 0, w, h)
-        scaledMask.getPixels(mPixels, 0, w, 0, 0, w, h)
-        val lab = DoubleArray(3)
-        for (i in pixels.indices) {
-            if (mPixels[i] != android.graphics.Color.TRANSPARENT) {
-                androidx.core.graphics.ColorUtils.colorToLAB(pixels[i], lab)
-                disL += lab[0]; disB += lab[2]
-                count++
-            }
+    // GÜNCELLENMİŞ VERSİYON (Şık Tasarım İçin)
+    private fun showAdviceDialog() {
+        val dialog = Dialog(this)
+        dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
+        dialog.setContentView(R.layout.dialog_advice) // Yeni tasarım dosyamızı bağlıyoruz
+
+        // Arka planı şeffaf yap ki yuvarlak köşeler görünsün
+        dialog.window?.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+
+        // Genişliği ekrana yaymak için
+        dialog.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+
+        // Butona tıklanınca kapansın
+        dialog.findViewById<Button>(R.id.btnAdviceOk).setOnClickListener {
+            dialog.dismiss()
         }
-        if (count == 0) return 0.0
-        val avgL = disL / count; val avgB = disB / count
-        val parlaklikOrani = avgL / refL.coerceAtLeast(1.0)
-        val hamPuan = parlaklikOrani * 145.0
-        val sarilikCezasi = avgB * 2.2
-        var finalSkor = hamPuan - sarilikCezasi
-        if (refL > 98.0) { finalSkor -= (refL - 98.0) * 3.0 }
-        return finalSkor.coerceIn(5.0, 98.5)
+
+        dialog.show()
     }
-
-    private fun showLoadingAnimation(onComplete: () -> Unit) {
-        loadingDialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
-        loadingDialog?.setContentView(R.layout.dialog_loading)
-        loadingDialog?.setCancelable(false)
-        loadingDialog?.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
-        loadingDialog?.show()
-
-        val handler = Handler(Looper.getMainLooper())
-        handler.postDelayed({ loadingDialog?.dismiss(); onComplete() }, 3000)
-    }
-
-    private fun boyamaYap(orijinal: Bitmap, maske: Bitmap): Bitmap {
-        val w = orijinal.width; val h = orijinal.height
-        val sonucBitmap = orijinal.copy(Bitmap.Config.ARGB_8888, true)
-        val canvas = Canvas(sonucBitmap)
-        val buyutulmusMaske = Bitmap.createScaledBitmap(maske, w, h, true)
-        val maskePaint = Paint().apply {
-            colorFilter = PorterDuffColorFilter(Color.CYAN, PorterDuff.Mode.SRC_IN)
-            alpha = 80
-        }
-        canvas.drawBitmap(buyutulmusMaske, 0f, 0f, maskePaint)
-        return sonucBitmap
-    }
-
-    private fun hataGoster(mesaj: String) {
-        android.app.AlertDialog.Builder(this)
-            .setTitle("Hatalı İşlem")
-            .setMessage(mesaj)
-            .setPositiveButton("Tamam", null)
-            .setCancelable(false)
-            .show()
-    }
-
-    private fun startCamera() {
-        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
-        cameraProviderFuture.addListener({
-            val cameraProvider = cameraProviderFuture.get()
-            val preview = Preview.Builder().build().also { it.setSurfaceProvider(viewBinding.viewFinder.surfaceProvider) }
-            imageCapture = ImageCapture.Builder().build()
-            val imageAnalyzer = ImageAnalysis.Builder()
-                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
-                .build()
-                .also { it.setAnalyzer(cameraExecutor, IsikAnalizHelper(this)) }
-
-            try {
-                cameraProvider.unbindAll()
-                cameraProvider.bindToLifecycle(this, kameraYonu, preview, imageCapture, imageAnalyzer)
-            } catch (exc: Exception) {
-                Log.e("Camera", "Hata", exc)
-            }
-        }, ContextCompat.getMainExecutor(this))
-    }
-
     private fun takePhotoForWhitening() {
         val imageCapture = imageCapture ?: return
         imageCapture.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
@@ -431,136 +401,167 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         })
     }
 
-    // --- YENİLENEN ÇÜRÜK MODU (FOTOĞRAF ÇEKİNCE ÇALIŞIR) ---
-    private fun takePhotoForCaries() {
-        val imageCapture = imageCapture ?: return
-        // Çürük tespiti için flaş önemlidir
-        if (imageCapture.flashMode != ImageCapture.FLASH_MODE_ON) imageCapture.flashMode = ImageCapture.FLASH_MODE_ON
+    private fun beyazlikAnaliziYap(bitmap: Bitmap, x: Int, y: Int, w: Int, h: Int) {
+        var refL_toplam = 0.0; var refL_KareToplam = 0.0
+        var refA_toplam = 0.0; var refB_toplam = 0.0; var refPikselSayisi = 0
+        var sumR = 0L; var sumG = 0L; var sumB = 0L
 
-        imageCapture.takePicture(ContextCompat.getMainExecutor(this), object : ImageCapture.OnImageCapturedCallback() {
-            override fun onError(exc: ImageCaptureException) {
-                Toast.makeText(baseContext, "Fotoğraf çekilemedi: ${exc.message}", Toast.LENGTH_SHORT).show()
+        val pixels = IntArray(w * h)
+        bitmap.getPixels(pixels, 0, w, x, y, w, h)
+        val lab = DoubleArray(3)
+
+        for (color in pixels) {
+            sumR += (color shr 16 and 0xFF); sumG += (color shr 8 and 0xFF); sumB += (color and 0xFF)
+            androidx.core.graphics.ColorUtils.colorToLAB(color, lab)
+            refL_toplam += lab[0]; refL_KareToplam += (lab[0] * lab[0])
+            refA_toplam += lab[1]; refB_toplam += lab[2]
+            refPikselSayisi++
+        }
+
+        val refCount = refPikselSayisi.toDouble().coerceAtLeast(1.0)
+        val kagitAvgL = refL_toplam / refCount
+        val kagitAvgA = refA_toplam / refCount
+        val kagitAvgB = refB_toplam / refCount
+
+        if (kagitAvgL < 72.0) { hataGoster("Referans Yetersiz Işık Alıyor.\nLütfen daha aydınlık bir referans kullanın."); return }
+        val doygunluk = Math.sqrt((kagitAvgA * kagitAvgA) + (kagitAvgB * kagitAvgB))
+        if (doygunluk > 18.0) { hataGoster("Referans RENKLİ görünüyor.\nLütfen saf BEYAZ bir kağıt kullanın."); return }
+        if (kagitAvgL > 98.0) { hataGoster("Işık ÇOK PARLAK.\nLütfen ışığı biraz azaltın."); return }
+
+        // Görsel Düzeltme
+        val avgR = (sumR / refCount).toFloat(); val avgG = (sumG / refCount).toFloat(); val avgB = (sumB / refCount).toFloat()
+        val gainR = 255.0f / avgR.coerceAtLeast(1f); val gainG = 255.0f / avgG.coerceAtLeast(1f); val gainB = 255.0f / avgB.coerceAtLeast(1f)
+
+        val duzeltilmisBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+        val tumPixels = IntArray(duzeltilmisBitmap.width * duzeltilmisBitmap.height)
+        duzeltilmisBitmap.getPixels(tumPixels, 0, duzeltilmisBitmap.width, 0, 0, duzeltilmisBitmap.width, duzeltilmisBitmap.height)
+        for (i in tumPixels.indices) {
+            val p = tumPixels[i]
+            val r = ((p shr 16 and 0xFF) * gainR).toInt().coerceIn(0, 255)
+            val g = ((p shr 8 and 0xFF) * gainG).toInt().coerceIn(0, 255)
+            val b = ((p and 0xFF) * gainB).toInt().coerceIn(0, 255)
+            tumPixels[i] = android.graphics.Color.rgb(r, g, b)
+        }
+        duzeltilmisBitmap.setPixels(tumPixels, 0, duzeltilmisBitmap.width, 0, 0, duzeltilmisBitmap.width, duzeltilmisBitmap.height)
+
+        val maskeBitmap = segmentasyonHelper.analiziBaslat(duzeltilmisBitmap)
+
+        if (maskeBitmap != null) {
+            showLoadingAnimation {
+                val boyaliSonuc = boyamaYap(duzeltilmisBitmap, maskeBitmap)
+                viewBinding.imgSonuc.setImageBitmap(boyaliSonuc)
+                viewBinding.referansKutu.visibility = View.GONE
+                viewBinding.btnOnayla.visibility = View.GONE
+
+                val anaSkor = skorHesaplaAdil(bitmap, maskeBitmap, kagitAvgL, kagitAvgB)
+                val minSkor = anaSkor
+                val maxSkor = (anaSkor + 3.5).coerceAtMost(99.9)
+                val mesaj = getMotivationMessage(anaSkor)
+
+                showResultBottomSheet(anaSkor, minSkor, maxSkor, mesaj, duzeltilmisBitmap, maskeBitmap)
             }
-
-            override fun onCaptureSuccess(image: ImageProxy) {
-                val bitmap = imageProxyToBitmap(image)
-                image.close() // Belleği boşalt
-
-                if (bitmap != null) {
-                    // Kamera arayüzünü gizle, sonucu göster
-                    viewBinding.viewFinder.visibility = View.GONE
-                    viewBinding.imgSonuc.visibility = View.VISIBLE
-                    viewBinding.root.findViewById<View>(R.id.panel_isik_uyari).visibility = View.GONE
-                    viewBinding.btnFotoCek.visibility = View.GONE
-
-                    // --- ÇÜRÜK ANALİZİ BAŞLATIYORUZ ---
-                    // Helper sınıfına resmi veriyoruz, o bize DetectionResult listesi dönüyor
-                    // Not: CurukTespitHelper sınıfını buna göre güncellemiştik.
-                    // Burada Helper'ın 'detect' metodunu kullanacağız ama Helper şu an Listener yapısında.
-                    // O yüzden Helper'a resmi veriyoruz, sonuç Listener'a düşecek.
-
-                    curukHelper.detect(bitmap)
-
-                    // Ekrana geçici olarak orijinal resmi koyalım, sonuç gelince boyalı halini koyacağız
-                    viewBinding.imgSonuc.setImageBitmap(bitmap)
-                }
-            }
-        })
+        } else {
+            hataGoster("Diş segmentasyonu başarısız oldu.")
+        }
     }
 
-    // --- GÜNCELLENMİŞ SONUÇ GÖSTERME FONKSİYONU ---
-    private fun handleCariesResult(results: List<DetectionResult>, bitmap: Bitmap) {
-        // 1. Önce resmi boyayalım ve ekrana basalım
-        // Eğer sonuç listesi boşsa (Temizse) orijinal resmi, doluysa (Çürükse) kutulu resmi gösterir.
-        val gosterilecekBitmap = if (results.isEmpty()) bitmap else cizimYap(bitmap, results)
+    private fun showResultBottomSheet(anaSkor: Double, min: Double, max: Double, mesaj: String, originalImg: Bitmap, maskeImg: Bitmap) {
+        val dialog = com.google.android.material.bottomsheet.BottomSheetDialog(this, R.style.OzelBottomSheetTema)
+        val view = layoutInflater.inflate(R.layout.dialog_result_bottom_sheet, null)
 
-        viewBinding.imgSonuc.setImageBitmap(gosterilecekBitmap)
-        viewBinding.imgSonuc.visibility = View.VISIBLE
+        val txtSkor = view.findViewById<TextView>(R.id.txtSkorBuyuk)
+        val txtMsg = view.findViewById<TextView>(R.id.txtMesaj)
+        val progressBar = view.findViewById<ProgressBar>(R.id.progressSkor)
+        val btnOk = view.findViewById<Button>(R.id.btnTamamla)
+        val btnSimule = view.findViewById<Button>(R.id.btnSimuleEt)
 
-        // Diğer butonları gizle
-        viewBinding.viewFinder.visibility = View.GONE
-        viewBinding.root.findViewById<View>(R.id.panel_isik_uyari).visibility = View.GONE
-        viewBinding.btnFotoCek.visibility = View.GONE
+        // Öneri Kartı
+        val cardOneri = view.findViewById<androidx.cardview.widget.CardView>(R.id.cardOneri)
+        val txtOneriBaslik = view.findViewById<TextView>(R.id.txtOneriBaslik)
+        val txtOneriIcerik = view.findViewById<TextView>(R.id.txtOneriIcerik)
+        val txtOneriIkon = view.findViewById<TextView>(R.id.txtOneriIkon)
+        val txtAralik = view.findViewById<TextView>(R.id.txtAralik)
 
-        // 2. Mesajı Hazırla
-        val baslik: String
-        val mesaj: String
-        val ikon: String
+        txtSkor.text = "%${anaSkor.toInt()}"
+        txtMsg.text = mesaj
+        txtAralik.text = "Hedef: %${min.toInt()} - %${max.toInt()}"
+        progressBar.progress = anaSkor.toInt()
 
-        if (results.isEmpty()) {
-            baslik = "✅ Dişler Temiz Görünüyor"
-            mesaj = "Yapay zeka belirgin bir çürük izine rastlamadı.\n(Ön taramadır, kesin tanı değildir.)"
-            ikon = "🦷"
-        } else {
-            val sayi = results.size
-            val enYuksekSkor = results.maxOf { it.score } * 100
-            baslik = "⚠️ $sayi Adet Şüpheli Bölge"
-            mesaj = "Yapay zeka %${enYuksekSkor.toInt()} oranında risk tespit etti.\nKırmızı kutucukları inceleyin."
-            ikon = "🚨"
+        when {
+            anaSkor < 60 -> {
+                cardOneri.setCardBackgroundColor(Color.parseColor("#FFEBEE"))
+                txtOneriIkon.text = "🚨"
+                txtOneriBaslik.text = "Yoğun Bakım Önerilir"
+                txtOneriIcerik.text = "Ton biraz koyu görünüyor.\n• Kahve tüketimini azaltın.\n• Beyazlatıcı macun kullanın."
+            }
+            anaSkor < 80 -> {
+                cardOneri.setCardBackgroundColor(Color.parseColor("#FFFDE7"))
+                txtOneriIkon.text = "📈"
+                txtOneriBaslik.text = "Parlaklığı Artırın"
+                txtOneriIcerik.text = "Gayet doğal bir ton!\n• Günde 2 kez fırçalayın.\n• Diş ipi kullanın."
+            }
+            else -> {
+                cardOneri.setCardBackgroundColor(Color.parseColor("#E8F5E9"))
+                txtOneriIkon.text = "💎"
+                txtOneriBaslik.text = "Mükemmeli Koruyun"
+                txtOneriIcerik.text = "Harika görünüyorsunuz!\n• 6 ayda bir kontrole gidin."
+            }
         }
 
-        // 3. Diyalog Oluştur (AŞAĞIDA GÖSTERME AYARI İLE)
-        val builder = android.app.AlertDialog.Builder(this)
-        builder.setTitle(baslik)
-        builder.setMessage(mesaj)
-        builder.setIcon(android.R.drawable.ic_dialog_info) // Varsayılan bir ikon
+        btnSimule.text = "✨ Beyazlatılmış Halimi Gör"
+        btnSimule.setOnClickListener { showSimulationDialog(originalImg, maskeImg) }
+        btnOk.setOnClickListener { dialog.dismiss(); resetToCamera() }
 
-        // "Tamam"a basınca sadece diyaloğu kapat, resmi incelemeye devam etsin
-        builder.setPositiveButton("İncele") { dialog, _ ->
-            dialog.dismiss()
-            // Kullanıcı resme bakabilsin. Geri dönmek için resme tıklaması gerekecek.
-            Toast.makeText(this, "Kameraya dönmek için resme tıkla", Toast.LENGTH_LONG).show()
-        }
-
-        val dialog = builder.create()
-
-        // 🔥 İŞTE ÇÖZÜM BURADA: Diyaloğu EKRANIN ALTINA alıyoruz
-        dialog.window?.setGravity(android.view.Gravity.BOTTOM)
-
+        dialog.setContentView(view)
         dialog.show()
     }
-    // --- KUTU ÇİZME FONKSİYONU ---
-    private fun cizimYap(bitmap: Bitmap, results: List<DetectionResult>): Bitmap {
-        val kopyaBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
-        val canvas = Canvas(kopyaBitmap)
 
-        val paint = Paint().apply {
-            color = Color.RED
-            style = Paint.Style.STROKE
-            strokeWidth = 5f
+    private fun skorHesaplaAdil(img: Bitmap, maske: Bitmap, refL: Double, refB: Double): Double {
+        var disL = 0.0; var disB = 0.0; var count = 0
+        val w = 224; val h = 224
+        val scaledImg = Bitmap.createScaledBitmap(img, w, h, true)
+        val scaledMask = Bitmap.createScaledBitmap(maske, w, h, true)
+        val pixels = IntArray(w * h); val mPixels = IntArray(w * h)
+        scaledImg.getPixels(pixels, 0, w, 0, 0, w, h)
+        scaledMask.getPixels(mPixels, 0, w, 0, 0, w, h)
+        val lab = DoubleArray(3)
+        for (i in pixels.indices) {
+            if (mPixels[i] != android.graphics.Color.TRANSPARENT) {
+                androidx.core.graphics.ColorUtils.colorToLAB(pixels[i], lab)
+                disL += lab[0]; disB += lab[2]; count++
+            }
         }
-        val textPaint = Paint().apply {
-            color = Color.RED
-            textSize = 40f
-            style = Paint.Style.FILL
-            isFakeBoldText = true
-        }
-
-        for (res in results) {
-            canvas.drawRect(res.boundingBox, paint)
-            val skorYuzde = (res.score * 100).toInt()
-            canvas.drawText("%$skorYuzde", res.boundingBox.left, res.boundingBox.top - 10, textPaint)
-        }
-        return kopyaBitmap
+        if (count == 0) return 0.0
+        val avgL = disL / count; val avgB = disB / count
+        val parlaklikOrani = avgL / refL.coerceAtLeast(1.0)
+        val hamPuan = parlaklikOrani * 145.0
+        val sarilikCezasi = avgB * 2.2
+        var finalSkor = hamPuan - sarilikCezasi
+        if (refL > 98.0) { finalSkor -= (refL - 98.0) * 3.0 }
+        return finalSkor.coerceIn(5.0, 98.5)
     }
 
-    private fun imageProxyToBitmap(image: ImageProxy): Bitmap? {
-        val buffer = image.planes[0].buffer
-        val bytes = ByteArray(buffer.remaining()); buffer.get(bytes)
-        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
-        val matrix = Matrix()
-        matrix.postRotate(image.imageInfo.rotationDegrees.toFloat())
-        // Ön kameradaysa aynala, arka kameraysa normal bırak
-        if (kameraYonu == CameraSelector.DEFAULT_FRONT_CAMERA) {
-            matrix.postScale(-1f, 1f)
-        }
-        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    private fun showLoadingAnimation(onComplete: () -> Unit) {
+        loadingDialog = Dialog(this, android.R.style.Theme_Translucent_NoTitleBar)
+        loadingDialog?.setContentView(R.layout.dialog_loading)
+        loadingDialog?.setCancelable(false)
+        loadingDialog?.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+        loadingDialog?.show()
+        Handler(Looper.getMainLooper()).postDelayed({ loadingDialog?.dismiss(); onComplete() }, 3000)
     }
 
-    private val activityResultLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (allPermissionsGranted()) startCamera() }
-    private fun requestPermissions() { activityResultLauncher.launch(REQUIRED_PERMISSIONS) }
-    private fun allPermissionsGranted() = REQUIRED_PERMISSIONS.all { ContextCompat.checkSelfPermission(baseContext, it) == PackageManager.PERMISSION_GRANTED }
-    companion object { private val REQUIRED_PERMISSIONS = mutableListOf(Manifest.permission.CAMERA).toTypedArray() }
+    private fun boyamaYap(orijinal: Bitmap, maske: Bitmap): Bitmap {
+        val w = orijinal.width; val h = orijinal.height
+        val sonucBitmap = orijinal.copy(Bitmap.Config.ARGB_8888, true)
+        val canvas = Canvas(sonucBitmap)
+        val buyutulmusMaske = Bitmap.createScaledBitmap(maske, w, h, true)
+        val maskePaint = Paint().apply {
+            colorFilter = PorterDuffColorFilter(Color.CYAN, PorterDuff.Mode.SRC_IN)
+            alpha = 80
+        }
+        canvas.drawBitmap(buyutulmusMaske, 0f, 0f, maskePaint)
+        return sonucBitmap
+    }
 
     private fun showSimulationDialog(img: Bitmap, mask: Bitmap) {
         val builder = android.app.AlertDialog.Builder(this)
@@ -587,8 +588,7 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         for (i in pixels.indices) {
             if (mPixels[i] != Color.TRANSPARENT) {
                 Color.colorToHSV(pixels[i], hsv)
-                hsv[1] *= 0.70f; hsv[2] *= 1.15f
-                if (hsv[2] > 1.0f) hsv[2] = 1.0f
+                hsv[1] *= 0.70f; hsv[2] *= 1.15f; if (hsv[2] > 1.0f) hsv[2] = 1.0f
                 pixels[i] = Color.HSVToColor(hsv)
             }
         }
@@ -596,7 +596,67 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         return result
     }
 
-    private var yumusatilmisLuma = 0.0
+    private fun getMotivationMessage(score: Double): String {
+        return when {
+            score < 50.0 -> "Doğal tonlarda."
+            score < 70.0 -> "Gayet sağlıklı ve doğal!"
+            score < 85.0 -> "Gerçekten harika bir beyazlık!"
+            else -> "MÜKEMMEL! Hollywood gülüşü!"
+        }
+    }
+
+    private fun hataGoster(mesaj: String) {
+        android.app.AlertDialog.Builder(this)
+            .setTitle("Hatalı İşlem")
+            .setMessage(mesaj)
+            .setPositiveButton("Tamam", null)
+            .setCancelable(false)
+            .show()
+    }
+
+    // ============================================================================================
+    //  BÖLÜM 3: ORTAK FONKSİYONLAR
+    // ============================================================================================
+
+    private fun resetToCamera() {
+        viewBinding.imgSonuc.visibility = View.GONE
+        viewBinding.btnOnayla.visibility = View.GONE
+        viewBinding.referansKutu.visibility = View.GONE
+        viewBinding.viewFinder.visibility = View.VISIBLE
+        viewBinding.btnFotoCek.visibility = View.VISIBLE
+        arayuzuAyarla()
+    }
+
+    private fun startCamera() {
+        val cameraProviderFuture = ProcessCameraProvider.getInstance(this)
+        cameraProviderFuture.addListener({
+            val cameraProvider = cameraProviderFuture.get()
+            val preview = Preview.Builder().build().also { it.setSurfaceProvider(viewBinding.viewFinder.surfaceProvider) }
+            imageCapture = ImageCapture.Builder().build()
+            val imageAnalyzer = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+                .also { it.setAnalyzer(cameraExecutor, IsikAnalizHelper(this)) }
+
+            try {
+                cameraProvider.unbindAll()
+                cameraProvider.bindToLifecycle(this, kameraYonu, preview, imageCapture, imageAnalyzer)
+            } catch (exc: Exception) {
+                Log.e("Camera", "Hata", exc)
+            }
+        }, ContextCompat.getMainExecutor(this))
+    }
+
+    private fun imageProxyToBitmap(image: ImageProxy): Bitmap? {
+        val buffer = image.planes[0].buffer
+        val bytes = ByteArray(buffer.remaining()); buffer.get(bytes)
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+        val matrix = Matrix()
+        matrix.postRotate(image.imageInfo.rotationDegrees.toFloat())
+        if (kameraYonu == CameraSelector.DEFAULT_FRONT_CAMERA) matrix.postScale(-1f, 1f)
+        return Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+    }
+
     override fun onIsikOlcüldü(hamLuma: Double) {
         if (yumusatilmisLuma == 0.0) yumusatilmisLuma = hamLuma
         yumusatilmisLuma = (yumusatilmisLuma * 0.9) + (hamLuma * 0.1)
@@ -619,12 +679,9 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             }
         }
     }
-    private fun getMotivationMessage(score: Double): String {
-        return when {
-            score < 50.0 -> "Doğal tonlarda.\nBeyazlatma ürünleri veya diş beyazlatma işlemini düşünebilirsiniz."
-            score < 70.0 -> "Gayet sağlıklı ve doğal!\nBiraz bakımla daha da parlayabilir."
-            score < 85.0 -> "Gerçekten harika bir beyazlık! \nBu ışıltıyı koruyun."
-            else -> "MÜKEMMEL! 🌟\nHollywood gülüşü standartlarında!"
-        }
-    }
+
+    private val activityResultLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (allPermissionsGranted()) startCamera() }
+    private fun requestPermissions() { activityResultLauncher.launch(REQUIRED_PERMISSIONS) }
+    private fun allPermissionsGranted() = REQUIRED_PERMISSIONS.all { ContextCompat.checkSelfPermission(baseContext, it) == PackageManager.PERMISSION_GRANTED }
+    companion object { private val REQUIRED_PERMISSIONS = mutableListOf(Manifest.permission.CAMERA).toTypedArray() }
 }

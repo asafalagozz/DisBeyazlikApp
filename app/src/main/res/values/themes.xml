@@ -6,4 +6,11 @@
     </style>
 
     <style name="Theme.DisBeyazlikApp" parent="Base.Theme.DisBeyazlikApp" />
+    <style name="OzelBottomSheetTema" parent="Theme.Design.Light.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/OzelBottomSheetStil</item>
+    </style>
+
+    <style name="OzelBottomSheetStil" parent="Widget.Design.BottomSheet.Modal">
+        <item name="android:background">@android:color/transparent</item>
+    </style>
 </resources>

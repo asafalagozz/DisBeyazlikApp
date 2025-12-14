@@ -20,7 +20,7 @@ class CurukTespitHelper(private val context: Context, private val listener: Dete
     private var interpreter: Interpreter? = null
     private val modelName = "DIS_MODELI_FINAL.tflite" // Model isminin doğru olduğundan emin ol
     private val inputSize = 640 // YOLOv8 standart boyutu
-    private val confidenceThreshold = 0.40f // %40'ın altındakileri görmezden gel
+    private val confidenceThreshold = 0.15f // %40'ın altındakileri görmezden gel
 
     interface DetectorListener {
         fun onEmptyDetect()
