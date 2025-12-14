@@ -50,6 +50,7 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
     // Helperlar
     private lateinit var segmentasyonHelper: DisSegmentasyonHelper
     private lateinit var curukHelper: CurukTespitHelper
+    private lateinit var disTasiHelper: DisTasiHelper // YENİ EKLEME
 
     private var loadingDialog: Dialog? = null
     private var aktifMod = "MOD_BEYAZLIK"
@@ -82,6 +83,12 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             override fun onError(error: String) {
                 runOnUiThread { Toast.makeText(this@MainActivity, "Hata: $error", Toast.LENGTH_LONG).show() }
             }
+        })
+        // YENİ EKLEME: Diş Taşı Helper Başlatılıyor
+        disTasiHelper = DisTasiHelper(this, object : DisTasiHelper.DetectorListener {
+            override fun onEmptyDetect() { handleDetectionResult(emptyList()) }
+            override fun onDetect(results: List<DetectionResult>, inferenceTime: Long) { handleDetectionResult(results) }
+            override fun onError(error: String) { runOnUiThread { Toast.makeText(this@MainActivity, "Hata: $error", Toast.LENGTH_LONG).show() } }
         })
 
         cameraExecutor = Executors.newSingleThreadExecutor()

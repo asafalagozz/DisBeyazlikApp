@@ -66,4 +66,5 @@ dependencies {
 
     implementation("com.airbnb.android:lottie:6.1.0")
     implementation("com.google.android.material:material:1.9.0")
+    implementation("org.tensorflow:tensorflow-lite-task-vision:0.4.4")
 }
