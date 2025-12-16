@@ -12,6 +12,7 @@ class MenuActivity : AppCompatActivity() {
 
         val btnBeyazlik = findViewById<CardView>(R.id.cardBeyazlik)
         val btnCuruk = findViewById<CardView>(R.id.cardCuruk)
+        val btnTas = findViewById<CardView>(R.id.cardTas)
 
         // Beyazlık Modunu Başlat
         btnBeyazlik.setOnClickListener {
@@ -21,6 +22,9 @@ class MenuActivity : AppCompatActivity() {
         // Çürük Modunu Başlat
         btnCuruk.setOnClickListener {
             baslatAnaliz("MOD_CURUK")
+        }
+        btnTas.setOnClickListener {
+            baslatAnaliz("MOD_TAS") // MainActivity'ye bu şifreyi yolluyoruz
         }
     }
 

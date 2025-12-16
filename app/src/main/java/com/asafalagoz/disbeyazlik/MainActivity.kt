@@ -54,6 +54,7 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
 
     private var loadingDialog: Dialog? = null
     private var aktifMod = "MOD_BEYAZLIK"
+    private var islemYapilanBitmap: Bitmap? = null
 
     // --- YENİ EKLENEN DEĞİŞKENLER (3 AŞAMALI SİSTEM ve GALERİ) ---
     private var mevcutAdim = 0 // 0: Beklemede, 1: Ön, 2: Alt, 3: Üst
@@ -129,20 +130,32 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
 
     private fun arayuzuAyarla() {
         viewBinding.btnCurukAnaliz.visibility = View.GONE
+        viewBinding.referansKutu.visibility = View.GONE // Bunu en başa aldım, her durumda gizlensin diye.
+
         if (aktifMod == "MOD_BEYAZLIK") {
-            // BEYAZLIK MODU
+            // --- BURASI SENİN MEVCUT BEYAZLIK KODUN (DOKUNMADIM) ---
             viewBinding.btnFotoCek.text = "BEYAZLIK İÇİN ÇEK"
             viewBinding.btnFotoCek.backgroundTintList = ContextCompat.getColorStateList(this, R.color.teal_200)
             viewBinding.btnFotoCek.setOnClickListener { takePhotoForWhitening() }
-            viewBinding.referansKutu.visibility = View.GONE
-        } else {
-            // ÇÜRÜK MODU (3 Aşamalı)
+
+        } else if (aktifMod == "MOD_CURUK") {
+            // --- BURASI SENİN MEVCUT ÇÜRÜK KODUN (Sadece 'if' ekledik) ---
             viewBinding.btnFotoCek.text = "TARAMAYI BAŞLAT (3 ADIM)"
             viewBinding.btnFotoCek.backgroundTintList = ContextCompat.getColorStateList(this, android.R.color.holo_red_light)
             viewBinding.btnFotoCek.setOnClickListener {
-                baslangicUyarisiGoster() // Direkt çekmez, süreci başlatır
+                baslangicUyarisiGoster()
             }
-            viewBinding.referansKutu.visibility = View.GONE
+
+        } else if (aktifMod == "MOD_TAS") {
+            // --- YENİ EKLENEN KISIM: DİŞ TAŞI ---
+            viewBinding.btnFotoCek.text = "DİŞ TAŞI ANALİZİ YAP"
+            // Turuncu renk veriyoruz
+            viewBinding.btnFotoCek.backgroundTintList = ContextCompat.getColorStateList(this, android.R.color.holo_orange_light)
+            viewBinding.btnFotoCek.setOnClickListener {
+                // Kullanıcıya bilgi verip fotoğrafı çekiyoruz
+                Toast.makeText(this, "Diş Taşı Analizi İçin Çekiliyor...", Toast.LENGTH_SHORT).show()
+                takePhotoForTas()// Standart fotoğraf çekimini çağırır
+            }
         }
     }
 
@@ -246,17 +259,42 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
 
     private fun handleDetectionResult(results: List<DetectionResult>) {
         runOnUiThread {
-            toplamCurukSonuclari.addAll(results)
-            val bulunanSayi = results.size
-            Toast.makeText(this, "$mevcutAdim. Adım Tamamlandı. $bulunanSayi bulgu eklendi.", Toast.LENGTH_SHORT).show()
+            loadingDialog?.dismiss()
 
-            mevcutAdim++
-            if (mevcutAdim <= 3) {
-                Handler(Looper.getMainLooper()).postDelayed({
-                    adimRehberiniGoster(mevcutAdim)
-                }, 1500)
+            if (aktifMod == "MOD_TAS") {
+                // --- DİŞ TAŞI KISMI ---
+
+                if (results.isEmpty()) {
+                    // Toast yerine MODERN BİLDİRİM (Risk Yok = false)
+                    modernBildirimGoster("Harika! Diş Taşı Tespit Edilmedi. ✨", false)
+                } else {
+                    // Toast yerine MODERN BİLDİRİM (Risk Var = true)
+                    modernBildirimGoster("${results.size} Bölgede Diş Taşı Tespit Edildi!", true)
+
+                    // Kutucukları çiz
+                    sonuclariCiz(results)
+                }
+
             } else {
-                finalRaporuGoster()
+                // --- ÇÜRÜK KISMI ---
+                toplamCurukSonuclari.addAll(results)
+                val bulunanSayi = results.size
+
+                // Eski Toast'ı sildik, yerine bunu koyduk:
+                if (bulunanSayi > 0) {
+                    modernBildirimGoster("$mevcutAdim. Adım: $bulunanSayi şüpheli bölge bulundu.", true)
+                } else {
+                    modernBildirimGoster("$mevcutAdim. Adım Tamamlandı. Temiz görünüyor. 👍", false)
+                }
+
+                mevcutAdim++
+                if (mevcutAdim <= 3) {
+                    Handler(Looper.getMainLooper()).postDelayed({
+                        adimRehberiniGoster(mevcutAdim)
+                    }, 1500)
+                } else {
+                    finalRaporuGoster()
+                }
             }
         }
     }
@@ -686,7 +724,108 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             }
         }
     }
+    // --- BU FONKSİYONU CLASS'IN İÇİNE EKLE ---
+    private fun takePhotoForTas() {
+        // 1. Anlık görüntüyü yakala
+        val bitmap = viewBinding.viewFinder.bitmap
 
+        if (bitmap != null) {
+            // 2. ÖNEMLİ: Bu bitmap'i hafızaya kaydet ki üzerine çizebilelim
+            islemYapilanBitmap = bitmap
+
+            Toast.makeText(this, "Diş Taşı Analiz Ediliyor...", Toast.LENGTH_SHORT).show()
+
+            // 3. Analize gönder
+            disTasiHelper.processImage(bitmap)
+        } else {
+            Toast.makeText(this, "Kamera görüntüsü alınamadı!", Toast.LENGTH_SHORT).show()
+        }
+    }
+    private fun sonuclariCiz(results: List<DetectionResult>) {
+        val bitmap = islemYapilanBitmap
+        if (bitmap == null) return
+
+        try {
+            val mutableBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
+            val canvas = Canvas(mutableBitmap)
+
+            // --- MAVİ ÇARPIYI SİLDİK ---
+            // Artık sadece gerçek sonuçları çiziyoruz
+
+            val paintKutu = Paint().apply {
+                color = Color.RED
+                style = Paint.Style.STROKE
+                strokeWidth = 8f
+            }
+
+            val paintYazi = Paint().apply {
+                color = Color.YELLOW
+                textSize = 40f
+                style = Paint.Style.FILL
+                isFakeBoldText = true
+            }
+
+            for (result in results) {
+                // Kutuyu çiz
+                canvas.drawRect(result.boundingBox, paintKutu)
+
+                // Etiketi yaz
+                val etiket = "TAS %${(result.score * 100).toInt()}"
+
+                val yaziY = if (result.boundingBox.top < 50) result.boundingBox.bottom + 40f else result.boundingBox.top - 10f
+                canvas.drawText(etiket, result.boundingBox.left, yaziY, paintYazi)
+            }
+
+            runOnUiThread {
+                viewBinding.viewFinder.visibility = View.GONE
+                viewBinding.imgSonuc.setImageBitmap(mutableBitmap)
+                viewBinding.imgSonuc.visibility = View.VISIBLE
+                viewBinding.imgSonuc.bringToFront()
+                viewBinding.btnFotoCek.visibility = View.GONE
+            }
+
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
+    // --- YENİ MODERN BİLDİRİM FONKSİYONU ---
+    private fun modernBildirimGoster(mesaj: String, riskVarMi: Boolean) {
+        runOnUiThread {
+            val card = viewBinding.root.findViewById<androidx.cardview.widget.CardView>(R.id.cardDurumBildirimi)
+            val layout = viewBinding.root.findViewById<android.widget.LinearLayout>(R.id.layoutDurumZemin)
+            val text = viewBinding.root.findViewById<TextView>(R.id.txtDurumMesaj)
+            val icon = viewBinding.root.findViewById<ImageView>(R.id.imgDurumIkon)
+
+            // Mesajı ayarla
+            text.text = mesaj
+
+            // Görünür yap
+            card.visibility = View.VISIBLE
+            card.alpha = 0f
+            card.animate().alpha(1f).setDuration(300).start()
+
+            if (riskVarMi) {
+                // RİSKLİ DURUM (Turuncu/Kırmızı)
+                layout.setBackgroundColor(android.graphics.Color.parseColor("#FF5722")) // Turuncu
+                // Uyarı ikonu (Android'in hazır ikonlarından)
+                icon.setImageResource(android.R.drawable.ic_dialog_alert)
+            } else {
+                // TEMİZ DURUM (Yeşil)
+                layout.setBackgroundColor(android.graphics.Color.parseColor("#4CAF50")) // Yeşil
+                // Tik ikonu (Mevcut ikonlardan birini kullanabilirsin veya hazır ikon)
+                icon.setImageResource(android.R.drawable.checkbox_on_background)
+            }
+
+            // 3 saniye sonra otomatik kaybolsun (İsteğe bağlı)
+            // Eğer kalıcı olmasını istiyorsan bu kısmı silebilirsin.
+            Handler(Looper.getMainLooper()).postDelayed({
+                card.animate().alpha(0f).setDuration(300).withEndAction {
+                    card.visibility = View.GONE
+                }.start()
+            }, 4000)
+        }
+    }
     private val activityResultLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (allPermissionsGranted()) startCamera() }
     private fun requestPermissions() { activityResultLauncher.launch(REQUIRED_PERMISSIONS) }
     private fun allPermissionsGranted() = REQUIRED_PERMISSIONS.all { ContextCompat.checkSelfPermission(baseContext, it) == PackageManager.PERMISSION_GRANTED }

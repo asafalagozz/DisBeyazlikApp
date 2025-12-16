@@ -10,7 +10,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.asafalagoz.disbeyazlik"
+        applicationId = "com.asafalagoz.disbeyazlik.test"
         minSdk = 24
         targetSdk = 36
         versionCode = 1
