@@ -1,6 +1,7 @@
 plugins {
     alias(libs.plugins.android.application)
     alias(libs.plugins.kotlin.android)
+    id("kotlin-kapt")
 }
 
 android {
@@ -10,7 +11,7 @@ android {
     }
 
     defaultConfig {
-        applicationId = "com.asafalagoz.disbeyazlik.test"
+        applicationId = "com.asafalagoz.inciasistan"
         minSdk = 24
         targetSdk = 36
         versionCode = 1
@@ -67,4 +68,12 @@ dependencies {
     implementation("com.airbnb.android:lottie:6.1.0")
     implementation("com.google.android.material:material:1.9.0")
     implementation("org.tensorflow:tensorflow-lite-task-vision:0.4.4")
+
+    implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.6.2")
+
+// Room Database
+    val room_version = "2.6.1"
+    implementation("androidx.room:room-runtime:$room_version")
+    kapt("androidx.room:room-compiler:$room_version") // Artık burası hata vermeyecek
+    implementation("androidx.room:room-ktx:$room_version")
 }

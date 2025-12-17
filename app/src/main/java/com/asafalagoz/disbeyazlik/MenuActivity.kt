@@ -10,9 +10,14 @@ class MenuActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_menu)
 
+        // Mevcut Butonlar
         val btnBeyazlik = findViewById<CardView>(R.id.cardBeyazlik)
         val btnCuruk = findViewById<CardView>(R.id.cardCuruk)
         val btnTas = findViewById<CardView>(R.id.cardTas)
+
+        // --- YENİ EKLENEN GEÇMİŞ BUTONU ---
+        // <View> yerine <CardView> kullandık, çünkü senin importların buna hazır.
+        val btnGecmis = findViewById<CardView>(R.id.btnGecmisAc)
 
         // Beyazlık Modunu Başlat
         btnBeyazlik.setOnClickListener {
@@ -23,8 +28,16 @@ class MenuActivity : AppCompatActivity() {
         btnCuruk.setOnClickListener {
             baslatAnaliz("MOD_CURUK")
         }
+
+        // Diş Taşı Modunu Başlat
         btnTas.setOnClickListener {
-            baslatAnaliz("MOD_TAS") // MainActivity'ye bu şifreyi yolluyoruz
+            baslatAnaliz("MOD_TAS")
+        }
+
+        // --- GEÇMİŞ SAYFASINI AÇAN KOD ---
+        btnGecmis.setOnClickListener {
+            val intent = Intent(this, GecmisActivity::class.java)
+            startActivity(intent)
         }
     }
 

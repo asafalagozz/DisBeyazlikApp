@@ -39,9 +39,13 @@ import androidx.core.content.ContextCompat
 import com.asafalagoz.disbeyazlik.databinding.ActivityMainBinding
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.Dispatchers
+
 
 class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
-
+    private lateinit var db: AppDatabase
     private lateinit var viewBinding: ActivityMainBinding
     private var imageCapture: ImageCapture? = null
     private lateinit var cameraExecutor: ExecutorService
@@ -69,6 +73,7 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         super.onCreate(savedInstanceState)
         viewBinding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(viewBinding.root)
+        db = AppDatabase.getDatabase(this)
 
         // Helperları Başlat
         segmentasyonHelper = DisSegmentasyonHelper(this)
@@ -134,7 +139,7 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
 
         if (aktifMod == "MOD_BEYAZLIK") {
             // --- BURASI SENİN MEVCUT BEYAZLIK KODUN (DOKUNMADIM) ---
-            viewBinding.btnFotoCek.text = "BEYAZLIK İÇİN ÇEK"
+            viewBinding.btnFotoCek.text = "BEYAZLIK ANALİZİ İÇİN ÇEK"
             viewBinding.btnFotoCek.backgroundTintList = ContextCompat.getColorStateList(this, R.color.teal_200)
             viewBinding.btnFotoCek.setOnClickListener { takePhotoForWhitening() }
 
@@ -148,12 +153,12 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
 
         } else if (aktifMod == "MOD_TAS") {
             // --- YENİ EKLENEN KISIM: DİŞ TAŞI ---
-            viewBinding.btnFotoCek.text = "DİŞ TAŞI ANALİZİ YAP"
+            viewBinding.btnFotoCek.text = "PLAK TARAMASI BAŞLAT"
             // Turuncu renk veriyoruz
             viewBinding.btnFotoCek.backgroundTintList = ContextCompat.getColorStateList(this, android.R.color.holo_orange_light)
             viewBinding.btnFotoCek.setOnClickListener {
                 // Kullanıcıya bilgi verip fotoğrafı çekiyoruz
-                Toast.makeText(this, "Diş Taşı Analizi İçin Çekiliyor...", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "Plak Taraması İçin Çekiliyor...", Toast.LENGTH_SHORT).show()
                 takePhotoForTas()// Standart fotoğraf çekimini çağırır
             }
         }
@@ -262,29 +267,37 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             loadingDialog?.dismiss()
 
             if (aktifMod == "MOD_TAS") {
-                // --- DİŞ TAŞI KISMI ---
+                // --- PLAK / HİJYEN KISMI (Eski: Diş Taşı) ---
 
                 if (results.isEmpty()) {
-                    // Toast yerine MODERN BİLDİRİM (Risk Yok = false)
-                    modernBildirimGoster("Harika! Diş Taşı Tespit Edilmedi. ✨", false)
-                } else {
-                    // Toast yerine MODERN BİLDİRİM (Risk Var = true)
-                    modernBildirimGoster("${results.size} Bölgede Diş Taşı Tespit Edildi!", true)
+                    // Tıbbi: "Taş Yok" -> Estetik: "Temiz Görünüyor"
+                    modernBildirimGoster("Harika! Plak birikimi tespit edilmedi. ✨", false)
 
-                    // Kutucukları çiz
+                    // Kayıt (Opsiyonel)
+                    // islemYapilanBitmap?.let { bmp -> analiziKaydet(bmp, "TAS", 100.0) }
+
+                } else {
+                    // Tıbbi: "Diş Taşı Var" -> Estetik: "Birikinti Tespit Edildi"
+                    modernBildirimGoster("${results.size} Bölgede Plak/Tortu Birikimi Görüldü!", true)
+
                     sonuclariCiz(results)
+
+                    val ortalamaSkor = results.map { it.score }.average() * 100
+                    islemYapilanBitmap?.let { bmp ->
+                        analiziKaydet(bmp, "TAS", ortalamaSkor)
+                    }
                 }
 
             } else {
-                // --- ÇÜRÜK KISMI ---
+                // --- LEKE / RİSK KISMI (Eski: Çürük) ---
                 toplamCurukSonuclari.addAll(results)
                 val bulunanSayi = results.size
 
-                // Eski Toast'ı sildik, yerine bunu koyduk:
                 if (bulunanSayi > 0) {
-                    modernBildirimGoster("$mevcutAdim. Adım: $bulunanSayi şüpheli bölge bulundu.", true)
+                    // Tıbbi: "Çürük şüphesi" -> Estetik: "Koyu Alan/Risk"
+                    modernBildirimGoster("$mevcutAdim. Adım: $bulunanSayi adet riskli bölge işaretlendi.", true)
                 } else {
-                    modernBildirimGoster("$mevcutAdim. Adım Tamamlandı. Temiz görünüyor. 👍", false)
+                    modernBildirimGoster("$mevcutAdim. Adım Tamamlandı. Yüzey temiz görünüyor. 👍", false)
                 }
 
                 mevcutAdim++
@@ -318,6 +331,15 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
         val cardOneri = view.findViewById<androidx.cardview.widget.CardView>(R.id.cardOneri)
         val btnSimule = view.findViewById<Button>(R.id.btnSimuleEt)
         val btnTamamla = view.findViewById<Button>(R.id.btnTamamla)
+
+        // --- VERİ TABANI KAYDI (ÇÜRÜK) ---
+        // Elimizdeki 3 fotoğraftan sonuncusunu 'kapak resmi' olarak kaydedelim.
+        if (cekilenFotograflarListesi.isNotEmpty()) {
+            val sonFoto = cekilenFotograflarListesi.last()
+            // Skoru Double'a çevirip kaydediyoruz
+            analiziKaydet(sonFoto, "CURUK", enYuksekSkor.toDouble())
+        }
+        // ---------------------------------
 
         // SKORU DİREKT YAZ (Filtresiz)
         txtSkor.text = "%${enYuksekSkor.toInt()}"
@@ -359,7 +381,7 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
                 cardOneri.setCardBackgroundColor(Color.parseColor("#FFFDE7")) // Açık Sarı
                 txtOneriIkon.text = "⚠️"
                 txtOneriBaslik.text = "Başlangıç Şüphesi"
-                txtOneriIcerik.text = "Yapay zeka %${enYuksekSkor.toInt()} oranında bazı gölgelenmeler tespit etti. Bu henüz bir çürük olmayabilir ama başlangıç aşaması olabilir.\n\n• Diş ipi kullanımını artırın.\n• Şekerli gıdalardan sonra hemen fırçalayın."
+                txtOneriIcerik.text = "Yapay zeka %${enYuksekSkor.toInt()} oranında bazı gölgelenmeler tespit etti. Bu bölgeler, derin lekelenmelerin veya yüzey hassasiyetinin başlangıç aşaması olabilir.\".\n\n• Diş ipi kullanımını artırın.\n• Şekerli gıdalardan sonra hemen fırçalayın."
 
                 btnSimule.text = "Nasıl Önlem Alırım?"
                 btnSimule.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#FFB300"))
@@ -381,7 +403,7 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
                 cardOneri.setCardBackgroundColor(Color.parseColor("#FFEBEE")) // Açık Kırmızı
                 txtOneriIkon.text = "🚨"
                 txtOneriBaslik.text = "$tespitSayisi Bölgede Risk"
-                txtOneriIcerik.text = "Yapay zeka %${enYuksekSkor.toInt()} güven oranıyla çürük riski belirledi. Bu oran ihmal edilmemelidir.\n\n• En kısa sürede bir diş hekimine görünün."
+                txtOneriIcerik.text = "Yapay zeka %${enYuksekSkor.toInt()} oranında koyu lekelenmeler ve riskli alanlar tespit etti. Bu bölgeler estetik açıdan takip edilmelidir.\n\n• Detaylı kontrol için diş hekiminize danışmanız önerilir."
 
                 btnSimule.text = "📍 En Yakın Diş Hekimini Bul"
                 btnSimule.backgroundTintList = android.content.res.ColorStateList.valueOf(Color.parseColor("#D32F2F"))
@@ -502,7 +524,9 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
                 val minSkor = anaSkor
                 val maxSkor = (anaSkor + 3.5).coerceAtMost(99.9)
                 val mesaj = getMotivationMessage(anaSkor)
-
+                // --- VERİ TABANI KAYDI (BEYAZLIK) ---
+                // Analiz edilen resmi ve hesaplanan skoru kaydediyoruz
+                analiziKaydet(duzeltilmisBitmap, "BEYAZLIK", anaSkor)
                 showResultBottomSheet(anaSkor, minSkor, maxSkor, mesaj, duzeltilmisBitmap, maskeBitmap)
             }
         } else {
@@ -643,13 +667,12 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
 
     private fun getMotivationMessage(score: Double): String {
         return when {
-            score < 50.0 -> "Doğal tonlarda."
-            score < 70.0 -> "Gayet sağlıklı ve doğal!"
-            score < 85.0 -> "Gerçekten harika bir beyazlık!"
-            else -> "MÜKEMMEL! Hollywood gülüşü!"
+            score >= 85 -> "Mükemmel! 🌟\nGülüşünüz harika görünüyor. Düzenli bakıma devam edin."
+            score >= 70 -> "Gayet İyi! ✨\nDişleriniz bakımlı görünüyor. Beyazlatıcı ürünlerle destekleyebilirsiniz."
+            score >= 50 -> "Ortalama Seviye. 😐\nGünlük bakım rutininizi gözden geçirmenizde fayda var."
+            else -> "Dikkat Gerekli! ⚠️\nDiş tonunuzda koyulaşma var. Profesyonel bir temizlik için hekiminize danışabilirsiniz." // "Doktora git" yerine "Danışabilirsiniz"
         }
     }
-
     private fun hataGoster(mesaj: String) {
         android.app.AlertDialog.Builder(this)
             .setTitle("Hatalı İşlem")
@@ -724,7 +747,6 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             }
         }
     }
-    // --- BU FONKSİYONU CLASS'IN İÇİNE EKLE ---
     private fun takePhotoForTas() {
         // 1. Anlık görüntüyü yakala
         val bitmap = viewBinding.viewFinder.bitmap
@@ -733,7 +755,10 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             // 2. ÖNEMLİ: Bu bitmap'i hafızaya kaydet ki üzerine çizebilelim
             islemYapilanBitmap = bitmap
 
-            Toast.makeText(this, "Diş Taşı Analiz Ediliyor...", Toast.LENGTH_SHORT).show()
+            // --- POLİTİKA GÜNCELLEMESİ YAPILDI ---
+            // Eski: "Diş Taşı Analiz Ediliyor..." (Tıbbi Teşhis Riski)
+            // Yeni: "Hijyen ve Plak Taraması Yapılıyor..." (Güvenli/Estetik)
+            Toast.makeText(this, "Hijyen ve Plak Taraması Yapılıyor...", Toast.LENGTH_SHORT).show()
 
             // 3. Analize gönder
             disTasiHelper.processImage(bitmap)
@@ -749,9 +774,6 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             val mutableBitmap = bitmap.copy(Bitmap.Config.ARGB_8888, true)
             val canvas = Canvas(mutableBitmap)
 
-            // --- MAVİ ÇARPIYI SİLDİK ---
-            // Artık sadece gerçek sonuçları çiziyoruz
-
             val paintKutu = Paint().apply {
                 color = Color.RED
                 style = Paint.Style.STROKE
@@ -766,12 +788,26 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             }
 
             for (result in results) {
-                // Kutuyu çiz
+                // 1. Kutuyu çiz
                 canvas.drawRect(result.boundingBox, paintKutu)
 
-                // Etiketi yaz
-                val etiket = "TAS %${(result.score * 100).toInt()}"
+                // 2. GÜVENLİ İSİMLENDİRME (GÜNCELLENDİ)
+                // Modelden gelen isim ne olursa olsun (TAS, Diş Taşı, Dis Tasi...)
+                // Biz hepsini yakalayıp "PLAK" yapıyoruz.
+                val hamEtiket = result.label
 
+                val gorunenIsim = if (hamEtiket.contains("TAS") ||
+                    hamEtiket.contains("Taşı") ||
+                    hamEtiket.contains("Tasi")) {
+                    "PLAK"
+                } else {
+                    hamEtiket // Başka bir şeyse (örn: Leke) olduğu gibi kalsın
+                }
+
+                // Metni hazırla: "PLAK %85"
+                val etiket = "$gorunenIsim %${(result.score * 100).toInt()}"
+
+                // 3. Metni çiz (Kutunun üstüne veya altına sığacak şekilde)
                 val yaziY = if (result.boundingBox.top < 50) result.boundingBox.bottom + 40f else result.boundingBox.top - 10f
                 canvas.drawText(etiket, result.boundingBox.left, yaziY, paintYazi)
             }
@@ -824,6 +860,41 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
                     card.visibility = View.GONE
                 }.start()
             }, 4000)
+        }
+    }
+    // --- VERİ TABANI KAYIT FONKSİYONU (DÜZELTİLDİ) ---
+    private fun analiziKaydet(bitmap: Bitmap, tur: String, skor: Double) {
+        // HATA ÇÖZÜMÜ: Başındaki "androidx.lifecycle." silindi.
+        // Direkt "lifecycleScope" yazman yeterli.
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                // 1. Resmi Dosyaya Kaydet
+                val dosyaAdi = "analiz_${System.currentTimeMillis()}.jpg"
+                val dosyaYolu = "${filesDir.absolutePath}/$dosyaAdi"
+                val outputStream = java.io.FileOutputStream(dosyaYolu)
+                bitmap.compress(Bitmap.CompressFormat.JPEG, 50, outputStream)
+                outputStream.flush()
+                outputStream.close()
+
+                // 2. Veri Tabanına Yaz
+                val yeniKayit = AnalizSonucu(
+                    tur = tur,
+                    skor = skor,
+                    tarih = System.currentTimeMillis(),
+                    resimYolu = dosyaYolu
+                )
+                db.analizDao().kaydet(yeniKayit)
+
+                // 3. Kullanıcıya Haber Ver
+                runOnUiThread {
+                    // Modern bildirim fonksiyonunu kullanalım
+                    modernBildirimGoster("Sonuç Arşivlendi 📂", false)
+                }
+            } catch (e: Exception) {
+                e.printStackTrace()
+                Log.e("VeriTabani", "Kayit hatasi: ${e.message}")
+            }
         }
     }
     private val activityResultLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (allPermissionsGranted()) startCamera() }
