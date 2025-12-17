@@ -129,6 +129,7 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
                 val gercekH = (kutuRect.height() * oranY).toInt().coerceIn(1, cekilenBitmap.height - gercekY)
 
                 beyazlikAnaliziYap(cekilenBitmap, gercekX, gercekY, gercekW, gercekH)
+
             }
         }
     }
@@ -897,6 +898,7 @@ class MainActivity : AppCompatActivity(), IsikSeviyesiListener {
             }
         }
     }
+
     private val activityResultLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { if (allPermissionsGranted()) startCamera() }
     private fun requestPermissions() { activityResultLauncher.launch(REQUIRED_PERMISSIONS) }
     private fun allPermissionsGranted() = REQUIRED_PERMISSIONS.all { ContextCompat.checkSelfPermission(baseContext, it) == PackageManager.PERMISSION_GRANTED }
